@@ -31,7 +31,15 @@ label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 14p
 .doc table.params { margin: 6px 0 10px; }
 h2 { margin: 18px 0 6px; font-size: 18px; } h3 { margin: 16px 0 4px; font-size: 15px; } h4 { margin: 12px 0 4px; }  /* иначе .login { display: grid } не се скрива след вход */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
-.login .card { width: min(360px, 100%); }
+.login .card { width: min(360px, 100%); overflow: hidden; }
+/* Логото на Транспрес е бяло – стои върху фирмения преход синьо → зелено */
+.brand-band { background: linear-gradient(120deg, #1f6fe1, #32bb7b); display: flex; align-items: center; justify-content: center; }
+.login .brand-band { margin: -20px -20px 6px; padding: 26px 20px; }
+.brand-band img { display: block; width: min(260px, 100%); height: auto; }
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand-band.small { padding: 7px 12px; border-radius: 6px; }
+.brand-band.small img { width: auto; height: 20px; }
+@media (max-width: 560px) { .brand strong { display: none; } }
 h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0; }
 .error { color: var(--danger); margin: 0; min-height: 1em; }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
