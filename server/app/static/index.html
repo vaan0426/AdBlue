@@ -81,11 +81,37 @@
     </section>
 
     <section id="tab-devices" hidden>
+      <form id="sync-form" class="filters">
+        <label>Колонките се обаждат на всеки <select name="seconds" id="sync-seconds"></select></label>
+        <button type="submit" class="admin-only">Запиши</button>
+        <span id="sync-msg" class="summary"></span>
+      </form>
+      <p class="summary">По-често = новите карти и зарежданията се виждат по-бързо, но повече трафик по SIM картата.
+        Новата стойност важи от следващото обаждане на колонката.</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>Колонка</th><th>Обект</th><th>Последна връзка</th><th>Карти</th><th>Версия</th><th>Състояние</th></tr></thead>
+        <thead><tr><th>Колонка</th><th>Обект</th><th>Последна връзка</th><th>Карти</th><th>Версия</th><th>Състояние</th><th>Отдалечен достъп</th></tr></thead>
         <tbody id="devices-body"></tbody>
       </table></div>
+      <div id="remote-log-box" hidden>
+        <h3 id="remote-log-title">Дневник на отдалечения достъп</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Кога</th><th>Кой</th><th>Събитие</th><th>Подробности</th></tr></thead>
+          <tbody id="remote-log-body"></tbody>
+        </table></div>
+      </div>
     </section>
+
+    <dialog id="remote-dialog">
+      <form id="remote-form" method="dialog" class="card">
+        <h3 id="remote-title">Отдалечен достъп</h3>
+        <p class="summary">Колонката отваря достъпа до 1 минута (не и докато някой зарежда) и го затваря сама при изтичане.
+          Всяко действие се записва в дневника.</p>
+        <label>За колко време <select name="hours"><option value="1">1 час</option><option value="2" selected>2 часа</option><option value="3">3 часа</option><option value="4">4 часа</option></select></label>
+        <label>Вашата парола (потвърждение) <input name="password" type="password" autocomplete="current-password" required></label>
+        <p id="remote-error" class="error" role="alert"></p>
+        <div class="actions"><button type="button" id="remote-cancel" class="secondary">Отказ</button><button type="submit">Отвори достъпа</button></div>
+      </form>
+    </dialog>
 
     <section id="tab-api" hidden>
       <h2>API ключове</h2>

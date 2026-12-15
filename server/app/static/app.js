@@ -157,15 +157,88 @@ $("#card-form").addEventListener("submit", async (ev) => {
 });
 
 // ---------------------------------------------------------------- колонки
+const fmtInterval = (s) => s < 60 ? `${s} секунди` : s === 60 ? "1 минута" : s < 3600 ? `${s / 60} минути` : "1 час";
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString("bg-BG", { timeZone: "Europe/Sofia", hour: "2-digit", minute: "2-digit" });
+const REMOTE_EVENTS = {
+  remote_open: "разрешен", remote_close: "затворен ръчно", remote_open_denied: "грешна парола",
+  remote_device_opened: "колонката отвори достъпа", remote_device_closed: "колонката затвори достъпа",
+  remote_login: "ВХОД в контролера", remote_device_error: "грешка",
+};
+
+async function loadSyncInterval() {
+  const d = await api("/api/admin/sync-interval");
+  const sel = $("#sync-seconds");
+  if (document.activeElement === sel) return;  // не пречи, докато се избира
+  sel.replaceChildren(...d.choices.map((s) => el("option", { value: s }, fmtInterval(s))));
+  sel.value = d.seconds; sel.disabled = ME.role !== "admin";
+}
+$("#sync-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    const d = await api("/api/admin/sync-interval", { method: "PUT", body: JSON.stringify({ seconds: +$("#sync-seconds").value }) });
+    $("#sync-msg").textContent = `✓ Записано: ${fmtInterval(d.seconds)}. Важи от следващото обаждане на колонката.`;
+  } catch (e) { $("#sync-msg").textContent = e.message; }
+});
+
+function remoteCell(r) {
+  const st = r.remote || {}, admin = ME.role === "admin", parts = [];
+  if (st.active) parts.push(el("span", { className: "tag bad" }, `ОТВОРЕН до ${fmtTime(st.until || r.remote_until)}` + (st.ssh_sessions ? ` · ${st.ssh_sessions} вход` : "")));
+  else if (r.remote_until) parts.push(el("span", { className: "tag warn" }, `разрешен до ${fmtTime(r.remote_until)} – чака колонката`));
+  else parts.push(el("span", { className: "tag ok" }, "затворен"));
+  if (st.error) parts.push(el("span", { className: "tag warn", title: st.error }, st.error));
+  if (admin) {
+    if (r.remote_until || st.active) parts.push(el("button", { className: "link", onclick: () => closeRemote(r) }, "Затвори"));
+    else parts.push(el("button", { className: "link", onclick: () => openRemote(r) }, "Отвори"));
+    parts.push(el("button", { className: "link", onclick: () => loadRemoteLog(r) }, "Дневник"));
+  }
+  return el("td", {}, ...parts);
+}
+
 async function loadDevices() {
+  loadSyncInterval().catch(() => {});
   const rows = await api("/api/admin/devices");
   $("#devices-body").replaceChildren(...(rows.length ? rows.map((r) => {
-    const ageMin = r.last_seen_at ? (Date.now() - new Date(r.last_seen_at)) / 60000 : Infinity;
-    const online = ageMin < 3 ? ["на линия", "ok"] : ["няма връзка", "bad"];  // колонката се обажда всяка минута
+    const ageS = r.last_seen_at ? (Date.now() - new Date(r.last_seen_at)) / 1000 : Infinity;
+    const online = ageS < Math.max(120, 3 * (r.sync_interval_s || 60)) ? ["на линия", "ok"] : ["няма връзка", "bad"];
     return el("tr", {}, el("td", {}, r.name), el("td", {}, r.site), el("td", {}, fmtDT(r.last_seen_at)),
       el("td", {}, el("span", { className: "tag " + (r.cards_up_to_date ? "ok" : "warn") }, r.cards_up_to_date ? "актуални" : "чака синхронизация")),
-      el("td", {}, r.sw_version || "—"), el("td", {}, el("span", { className: "tag " + online[1] }, online[0])));
-  }) : [el("tr", {}, el("td", { colSpan: 6, className: "empty" }, "Няма регистрирани колонки."))]));
+      el("td", {}, r.sw_version || "—"), el("td", {}, el("span", { className: "tag " + online[1] }, online[0])), remoteCell(r));
+  }) : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма регистрирани колонки."))]));
+  if (!$("#remote-log-box").hidden && LOG_DEVICE) loadRemoteLog(LOG_DEVICE).catch(() => {});
+}
+
+let REMOTE_DEVICE = null, LOG_DEVICE = null;
+function openRemote(r) {
+  REMOTE_DEVICE = r;
+  const f = $("#remote-form"); f.reset(); $("#remote-error").textContent = "";
+  $("#remote-title").textContent = `Отдалечен достъп – ${r.name}`;
+  $("#remote-dialog").showModal();
+}
+$("#remote-cancel").addEventListener("click", () => $("#remote-dialog").close());
+$("#remote-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  try {
+    await api(`/api/admin/devices/${encodeURIComponent(REMOTE_DEVICE.id)}/remote`, { method: "POST",
+      body: JSON.stringify({ password: f.elements.password.value, hours: +f.elements.hours.value }) });
+    $("#remote-dialog").close(); loadDevices();
+  } catch (e) { $("#remote-error").textContent = e.message; f.elements.password.value = ""; }
+});
+async function closeRemote(r) {
+  if (!confirm(`Да затворя ли отдалечения достъп до „${r.name}“? Колонката го затваря до 1 минута.`)) return;
+  await api(`/api/admin/devices/${encodeURIComponent(r.id)}/remote/close`, { method: "POST" });
+  loadDevices();
+}
+async function loadRemoteLog(r) {
+  LOG_DEVICE = r;
+  const rows = await api(`/api/admin/devices/${encodeURIComponent(r.id)}/remote-log`);
+  $("#remote-log-title").textContent = `Дневник на отдалечения достъп – ${r.name}`;
+  $("#remote-log-body").replaceChildren(...(rows.length ? rows.map((x) => el("tr", {},
+    el("td", {}, fmtDT(x.at)), el("td", {}, x.actor),
+    el("td", {}, el("span", { className: "tag " + (x.action === "remote_login" || x.action === "remote_open_denied" ? "bad" : "ok") }, REMOTE_EVENTS[x.action] || x.action)),
+    el("td", {}, x.detail.until ? `до ${fmtDT(x.detail.until)}` : x.detail.error || (x.detail.from || []).join(", ")),
+  )) : [el("tr", {}, el("td", { colSpan: 4, className: "empty" }, "Няма записи."))]));
+  $("#remote-log-box").hidden = false;
 }
 
 // ---------------------------------------------------------------- API ключове

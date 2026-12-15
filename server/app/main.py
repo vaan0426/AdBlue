@@ -48,6 +48,34 @@ class ApiClientIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 
 
+SYNC_CHOICES = (30, 60, 120, 300, 600, 900, 1800, 3600)  # колко често колонката се обажда (секунди)
+
+
+class SyncIntervalIn(BaseModel):
+    seconds: int
+
+
+class RemoteOpenIn(BaseModel):
+    password: str = Field(min_length=1, max_length=200)  # повторно въвеждане – защита при оставен отворен браузър
+    hours: int = Field(2, ge=1, le=4)
+
+
+def remote_events(device_id: str, old: dict, new: dict) -> list[tuple[str, dict]]:
+    """Събития за дневника по това, което колонката докладва за отдалечения достъп."""
+    o, n = old.get("remote") or {}, new.get("remote") or {}
+    ev = []
+    if n.get("active") and not o.get("active"):
+        ev.append(("remote_device_opened", {"device": device_id}))
+    if o.get("active") and not n.get("active"):
+        ev.append(("remote_device_closed", {"device": device_id}))
+    if int(n.get("ssh_sessions") or 0) > int(o.get("ssh_sessions") or 0):
+        ev.append(("remote_login", {"device": device_id, "ssh_sessions": n.get("ssh_sessions"),
+                                    "from": n.get("ssh_from", [])}))
+    if n.get("error") and n.get("error") != o.get("error"):
+        ev.append(("remote_device_error", {"device": device_id, "error": n.get("error")}))
+    return ev
+
+
 def iso(dt):
     dt = db.as_utc(dt)
     return dt.isoformat() if dt else None
@@ -128,19 +156,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(403, "нямате права за промяна")
         return user
 
+    def sync_interval(conn) -> int:
+        """Задава се от уеб системата (meta.sync_interval_s); иначе от SYNC_INTERVAL_S."""
+        v = conn.execute(select(db.meta.c.value).where(db.meta.c.key == "sync_interval_s")).scalar()
+        return int(v) if v else settings.sync_interval_s
+
     # ------------------------------------------------------------ колонка
     @app.post("/api/device/v1/sync", tags=["Колонка"],
               summary="Синхронизация на колонката (Authorization: Bearer <ключ на колонката>)")
     def device_sync(body: SyncIn, device: dict = Depends(device_auth)):
         now = db.utcnow()
+        try:
+            old_status = json.loads(device["last_status"]) if device.get("last_status") else {}
+        except ValueError:
+            old_status = {}
+        until = db.as_utc(device.get("remote_until"))
         with engine.begin() as conn:
             accepted, rejected = cardstore.store_transactions(conn, device, body.transactions, now)
             delta = cardstore.cards_delta(conn, body.cards_rev)
             conn.execute(update(db.devices).where(db.devices.c.id == device["id"]).values(
                 last_seen_at=now, sw_version=body.sw_version, last_cards_rev=body.cards_rev,
                 last_status=json.dumps(body.status, ensure_ascii=False, default=str)[:4000]))
+            for action, detail in remote_events(device["id"], old_status, body.status):
+                cardstore.audit(conn, f"колонка {device['id']}", action, detail)
+            next_sync = sync_interval(conn)
         return {"server_time": now.isoformat(), "accepted": accepted, "rejected": rejected,
-                "cards": delta, "next_sync_s": settings.sync_interval_s}
+                "cards": delta, "next_sync_s": next_sync,
+                "remote_until": until.isoformat() if until and until > now else None}
 
     # ------------------------------------------------------------ вход
     @app.post("/api/admin/login")
@@ -427,6 +469,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_devices(user: dict = Depends(current_user)):
         with engine.connect() as c:
             rev = cardstore.current_rev(c)
+            interval = sync_interval(c)
             rows = c.execute(select(db.devices, db.sites.c.name.label("site"))
                              .join(db.sites, db.devices.c.site_id == db.sites.c.id)
                              .order_by(db.devices.c.id)).mappings().all()
@@ -436,9 +479,77 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status = json.loads(r["last_status"]) if r["last_status"] else {}
             except ValueError:
                 status = {}
+            until = db.as_utc(r["remote_until"])
             out.append({"id": r["id"], "name": r["name"], "site": r["site"], "active": r["active"],
                         "last_seen_at": iso(r["last_seen_at"]), "sw_version": r["sw_version"],
-                        "cards_up_to_date": r["last_cards_rev"] == rev, "status": status})
+                        "cards_up_to_date": r["last_cards_rev"] == rev, "status": status,
+                        "remote_until": iso(until) if until and until > db.utcnow() else None,
+                        "remote": status.get("remote") or {}, "sync_interval_s": interval})
+        return out
+
+    @app.get("/api/admin/sync-interval")
+    def get_sync_interval(user: dict = Depends(current_user)):
+        with engine.connect() as c:
+            return {"seconds": sync_interval(c), "choices": list(SYNC_CHOICES)}
+
+    @app.put("/api/admin/sync-interval")
+    def set_sync_interval(body: SyncIntervalIn, user: dict = Depends(admin_user)):
+        if body.seconds not in SYNC_CHOICES:
+            raise HTTPException(422, f"позволени стойности (s): {', '.join(map(str, SYNC_CHOICES))}")
+        with engine.begin() as c:
+            old = sync_interval(c)
+            if c.execute(select(db.meta.c.key).where(db.meta.c.key == "sync_interval_s")).first():
+                c.execute(update(db.meta).where(db.meta.c.key == "sync_interval_s").values(value=body.seconds))
+            else:
+                c.execute(insert(db.meta).values(key="sync_interval_s", value=body.seconds))
+            cardstore.audit(c, user["username"], "sync_interval", {"from": old, "to": body.seconds})
+        return {"seconds": body.seconds}
+
+    # ------------------------------------------------------------ отдалечен достъп до колонка
+    @app.post("/api/admin/devices/{device_id}/remote")
+    def open_remote(device_id: str, body: RemoteOpenIn, user: dict = Depends(admin_user)):
+        """Разрешава отдалечен достъп за 1–4 часа. Изисква паролата отново. Колонката го отваря до 1 мин
+        (само когато никой не зарежда) и го затваря сама при изтичане."""
+        with engine.begin() as c:
+            pw = c.execute(select(db.users.c.password_hash).where(db.users.c.id == user["id"])).scalar_one()
+            ok = security.verify_password(body.password, pw)
+            if not ok:  # записва се (транзакцията приключва нормално), после грешка
+                cardstore.audit(c, user["username"], "remote_open_denied", {"device": device_id})
+        if not ok:
+            raise HTTPException(403, "грешна парола")
+        with engine.begin() as c:
+            until = db.utcnow() + timedelta(hours=body.hours)
+            n = c.execute(update(db.devices).where(db.devices.c.id == device_id, db.devices.c.active.is_(True))
+                          .values(remote_until=until)).rowcount
+            if not n:
+                raise HTTPException(404, "няма такава колонка")
+            cardstore.audit(c, user["username"], "remote_open", {"device": device_id, "until": until.isoformat()})
+        return {"device": device_id, "remote_until": until.isoformat()}
+
+    @app.post("/api/admin/devices/{device_id}/remote/close")
+    def close_remote(device_id: str, user: dict = Depends(admin_user)):
+        with engine.begin() as c:
+            n = c.execute(update(db.devices).where(db.devices.c.id == device_id).values(remote_until=None)).rowcount
+            if not n:
+                raise HTTPException(404, "няма такава колонка")
+            cardstore.audit(c, user["username"], "remote_close", {"device": device_id})
+        return {"device": device_id, "remote_until": None}
+
+    @app.get("/api/admin/devices/{device_id}/remote-log")
+    def remote_log(device_id: str, user: dict = Depends(admin_user)):
+        a = db.audit_log
+        with engine.connect() as c:
+            rows = c.execute(select(a).where(a.c.action.like("remote%")).order_by(a.c.id.desc()).limit(500)).all()
+        out = []
+        for r in rows:
+            try:
+                d = json.loads(r.detail)
+            except ValueError:
+                d = {}
+            if d.get("device") == device_id:
+                out.append({"at": iso(r.at), "actor": r.actor, "action": r.action, "detail": d})
+            if len(out) >= 50:
+                break
         return out
 
     # ------------------------------------------------------------ системни

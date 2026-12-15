@@ -47,6 +47,8 @@ devices = Table(
     Column("last_cards_rev", BigInteger, nullable=True),
     Column("sw_version", String(50), nullable=True),
     Column("last_status", Text, nullable=True),
+    # Отдалечен достъп (Tailscale) е разрешен до този момент (UTC); NULL = затворен. Колонката го затваря сама.
+    Column("remote_until", DateTime(timezone=True), nullable=True),
 )
 
 transactions = Table(
@@ -138,10 +140,14 @@ CARD_KINDS = ("vehicle", "calibration")
 
 def _migrate(engine: Engine) -> None:
     """Добавя нови колони към съществуващи таблици (create_all не го прави)."""
-    cols = {c["name"] for c in inspect(engine).get_columns("cards")}
-    if "kind" not in cols:
+    insp = inspect(engine)
+    if "kind" not in {c["name"] for c in insp.get_columns("cards")}:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE cards ADD COLUMN kind VARCHAR(20) NOT NULL DEFAULT 'vehicle'"))
+    if "remote_until" not in {c["name"] for c in insp.get_columns("devices")}:
+        ts = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
+        with engine.begin() as conn:
+            conn.execute(text(f"ALTER TABLE devices ADD COLUMN remote_until {ts}"))
 
 
 def init_db(engine: Engine) -> None:

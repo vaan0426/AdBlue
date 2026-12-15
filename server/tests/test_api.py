@@ -316,3 +316,63 @@ def test_existing_database_gets_kind_column(tmp_path):
     c.commit(); c.close()
     create_app(Settings(database_url=f"sqlite:///{p}", cookie_secure=False))
     assert "kind" in {r[1] for r in sqlite3.connect(p).execute("PRAGMA table_info(cards)")}
+
+
+# ------------------------------------------------------------------ честота на синхронизация от уеб
+def test_sync_interval_from_web(client, device):
+    assert device().json()["next_sync_s"] == 600
+    login(client, "viewer", "viewer-pass-123")
+    assert client.put("/api/admin/sync-interval", json={"seconds": 60}).status_code == 403
+    login(client)
+    assert client.put("/api/admin/sync-interval", json={"seconds": 7}).status_code == 422
+    assert client.put("/api/admin/sync-interval", json={"seconds": 120}).status_code == 200
+    assert client.get("/api/admin/sync-interval").json()["seconds"] == 120
+    assert device().json()["next_sync_s"] == 120
+    assert client.put("/api/admin/sync-interval", json={"seconds": 30}).status_code == 200
+    assert device().json()["next_sync_s"] == 30
+    assert client.get("/api/admin/devices").json()[0]["sync_interval_s"] == 30
+
+
+# ------------------------------------------------------------------ отдалечен достъп
+def test_remote_access_open_close_and_log(client, device):
+    assert device().json()["remote_until"] is None
+    login(client)
+    r = client.post("/api/admin/devices/boz-1/remote", json={"password": "грешна", "hours": 2})
+    assert r.status_code == 403
+    assert device().json()["remote_until"] is None
+    assert client.post("/api/admin/devices/boz-1/remote", json={"password": "admin-pass-123", "hours": 9}).status_code == 422
+    assert client.post("/api/admin/devices/nope/remote", json={"password": "admin-pass-123"}).status_code == 404
+    r = client.post("/api/admin/devices/boz-1/remote", json={"password": "admin-pass-123", "hours": 2})
+    assert r.status_code == 200
+    until = device().json()["remote_until"]
+    assert until and datetime.fromisoformat(until) - datetime.now(timezone.utc) > timedelta(minutes=119)
+
+    # колонката докладва: отворено, после вход
+    device(status={"remote": {"active": True, "ssh_sessions": 0}})
+    device(status={"remote": {"active": True, "ssh_sessions": 1, "ssh_from": ["100.64.0.2"]}})
+    dev = client.get("/api/admin/devices").json()[0]
+    assert dev["remote"]["active"] is True and dev["remote_until"]
+
+    assert client.post("/api/admin/devices/boz-1/remote/close").status_code == 200
+    assert device(status={"remote": {"active": True, "ssh_sessions": 1}}).json()["remote_until"] is None
+    device(status={"remote": {"active": False, "ssh_sessions": 0}})
+
+    log = [x["action"] for x in client.get("/api/admin/devices/boz-1/remote-log").json()]
+    assert log == ["remote_device_closed", "remote_close", "remote_login", "remote_device_opened",
+                   "remote_open", "remote_open_denied"]
+
+
+def test_remote_access_admin_only(client):
+    login(client, "viewer", "viewer-pass-123")
+    assert client.post("/api/admin/devices/boz-1/remote", json={"password": "viewer-pass-123"}).status_code == 403
+    assert client.post("/api/admin/devices/boz-1/remote/close").status_code == 403
+    assert client.get("/api/admin/devices/boz-1/remote-log").status_code == 403
+
+
+def test_remote_access_expires(app, client, device):
+    login(client)
+    client.post("/api/admin/devices/boz-1/remote", json={"password": "admin-pass-123", "hours": 1})
+    with app.state.engine.begin() as c:
+        c.execute(update(db.devices).values(remote_until=datetime.now(timezone.utc) - timedelta(seconds=1)))
+    assert device().json()["remote_until"] is None
+    assert client.get("/api/admin/devices").json()[0]["remote_until"] is None
