@@ -18,7 +18,7 @@ services:
           name: adblue-db
           property: connectionString
       - key: SYNC_INTERVAL_S
-        value: "600"
+        value: "60"          # колонката синхронизира всяка минута (15.12.2026)
 
 databases:
   - name: adblue-db
