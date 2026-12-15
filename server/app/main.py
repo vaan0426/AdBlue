@@ -48,7 +48,28 @@ class ApiClientIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 
 
-SYNC_CHOICES = (30, 60, 120, 300, 600, 900, 1800, 3600)  # колко често колонката се обажда (секунди)
+ROLES = ("admin", "user", "viewer")  # администратор | обикновен (карти за МПС) | само преглед
+USERNAME_RE = r"^[A-Za-z0-9._\-@]{3,50}$"
+
+
+class UserIn(BaseModel):
+    username: str = Field(pattern=USERNAME_RE)
+    password: str = Field(min_length=8, max_length=200)
+    role: str = Field(pattern="^(admin|user|viewer)$")
+
+
+class UserUpdateIn(BaseModel):
+    role: str | None = Field(None, pattern="^(admin|user|viewer)$")
+    active: bool | None = None
+    password: str | None = Field(None, min_length=8, max_length=200)
+
+
+class PasswordChangeIn(BaseModel):
+    old_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+SYNC_CHOICES =(30, 60, 120, 300, 600, 900, 1800, 3600)  # колко често колонката се обажда (секунди)
 
 
 class SyncIntervalIn(BaseModel):
@@ -150,6 +171,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if row is None or db.as_utc(row["expires_at"]) < db.utcnow():
             raise HTTPException(401, "сесията е изтекла")
         return dict(row)
+
+    def card_editor(user: dict = Depends(current_user)) -> dict:
+        if user["role"] not in ("admin", "user"):
+            raise HTTPException(403, "нямате права за промяна")
+        return user
 
     def admin_user(user: dict = Depends(current_user)) -> dict:
         if user["role"] != "admin":
@@ -259,9 +285,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     for r in c.execute(stmt).mappings()]
 
     @app.put("/api/admin/cards")
-    def save_card(body: CardIn, user: dict = Depends(admin_user)):
+    def save_card(body: CardIn, user: dict = Depends(card_editor)):
         try:
             with engine.begin() as conn:
+                if user["role"] != "admin":  # обикновен потребител: само карти за МПС
+                    old = conn.execute(select(db.cards.c.kind).where(
+                        db.cards.c.card_number == normalize_card(body.card_number))).scalar()
+                    if body.kind == "calibration" or old == "calibration":
+                        raise HTTPException(403, "калибровъчни карти се създават и променят само от администратор")
                 result = cardstore.upsert_card(
                     conn, card_number=body.card_number, registration=body.registration,
                     company=body.company, active=body.active, note=body.note, kind=body.kind,
@@ -466,9 +497,74 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cardstore.audit(c, user["username"], "api_client_revoked", {"id": cid})
         return {"id": cid, "active": False}
 
+    # ------------------------------------------------------------ потребители
+    @app.get("/api/admin/users")
+    def list_users(user: dict = Depends(admin_user)):
+        u = db.users
+        with engine.connect() as c:
+            return [{"id": r.id, "username": r.username, "role": r.role, "active": r.active}
+                    for r in c.execute(select(u.c.id, u.c.username, u.c.role, u.c.active).order_by(u.c.username))]
+
+    @app.post("/api/admin/users")
+    def create_user(body: UserIn, user: dict = Depends(admin_user)):
+        with engine.begin() as c:
+            if c.execute(select(db.users.c.id).where(func.lower(db.users.c.username) == body.username.lower())).first():
+                raise HTTPException(409, "има потребител с това име")
+            uid = c.execute(insert(db.users).values(username=body.username, role=body.role, active=True,
+                                                    password_hash=security.hash_password(body.password))
+                            .returning(db.users.c.id)).scalar_one()
+            cardstore.audit(c, user["username"], "user_created", {"username": body.username, "role": body.role})
+        return {"id": uid, "username": body.username, "role": body.role, "active": True}
+
+    @app.put("/api/admin/users/{uid}")
+    def update_user(uid: int, body: UserUpdateIn, user: dict = Depends(admin_user)):
+        u = db.users
+        with engine.begin() as c:
+            row = c.execute(select(u).where(u.c.id == uid)).mappings().first()
+            if row is None:
+                raise HTTPException(404, "няма такъв потребител")
+            vals = {}
+            if body.role is not None and body.role != row["role"]:
+                vals["role"] = body.role
+            if body.active is not None and body.active != row["active"]:
+                vals["active"] = body.active
+            if uid == user["id"] and (vals.get("role", "admin") != "admin" or vals.get("active") is False):
+                raise HTTPException(409, "не можете да спрете или да смените ролята на собствения си профил")
+            if row["role"] == "admin" and row["active"] and (vals.get("role", "admin") != "admin" or vals.get("active") is False):
+                admins = c.execute(select(func.count()).select_from(u).where(u.c.role == "admin", u.c.active.is_(True))).scalar()
+                if admins <= 1:
+                    raise HTTPException(409, "трябва да остане поне един активен администратор")
+            if body.password:
+                vals["password_hash"] = security.hash_password(body.password)
+            if vals:
+                c.execute(update(u).where(u.c.id == uid).values(**vals))
+                if "password_hash" in vals or vals.get("active") is False or "role" in vals:
+                    # излиза от всички устройства – новите права/парола важат веднага
+                    c.execute(delete(db.sessions).where(db.sessions.c.user_id == uid))
+                cardstore.audit(c, user["username"], "user_updated", {
+                    "username": row["username"], **{k: v for k, v in vals.items() if k != "password_hash"},
+                    **({"password": "сменена"} if "password_hash" in vals else {})})
+        return {"id": uid, "username": row["username"], "role": vals.get("role", row["role"]),
+                "active": vals.get("active", row["active"])}
+
+    @app.post("/api/admin/me/password")
+    def change_own_password(body: PasswordChangeIn, request: Request, user: dict = Depends(current_user)):
+        u = db.users
+        with engine.begin() as c:
+            pw = c.execute(select(u.c.password_hash).where(u.c.id == user["id"])).scalar_one()
+            if not security.verify_password(body.old_password, pw):
+                raise HTTPException(403, "грешна текуща парола")
+            c.execute(update(u).where(u.c.id == user["id"]).values(password_hash=security.hash_password(body.new_password)))
+            # другите сесии (други устройства) излизат; текущата остава
+            tok = request.cookies.get(COOKIE, "")
+            c.execute(delete(db.sessions).where(db.sessions.c.user_id == user["id"],
+                                                db.sessions.c.token_hash != security.token_hash(tok)))
+            cardstore.audit(c, user["username"], "password_changed", {"username": user["username"]})
+        return {"ok": True}
+
     # ------------------------------------------------------------ колонки
     @app.get("/api/admin/devices")
-    def list_devices(user: dict = Depends(current_user)):
+    def list_devices(user: dict = Depends(admin_user)):
         with engine.connect() as c:
             rev = cardstore.current_rev(c)
             interval = sync_interval(c)
@@ -490,7 +586,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return out
 
     @app.get("/api/admin/sync-interval")
-    def get_sync_interval(user: dict = Depends(current_user)):
+    def get_sync_interval(user: dict = Depends(admin_user)):
         with engine.connect() as c:
             return {"seconds": sync_interval(c), "choices": list(SYNC_CHOICES)}
 

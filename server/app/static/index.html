@@ -27,10 +27,11 @@
       <button data-tab="tx" class="tab active">Зареждания</button>
       <button data-tab="reports" class="tab">Справки</button>
       <button data-tab="cards" class="tab">Карти</button>
-      <button data-tab="devices" class="tab">Колонки</button>
+      <button data-tab="devices" class="tab admin-only">Колонки</button>
       <button data-tab="api" class="tab admin-only">API</button>
+      <button data-tab="users" class="tab admin-only">Потребители</button>
     </nav>
-    <span class="who"><span id="refreshed" class="refreshed" title="Страницата се обновява сама на всеки 30 s"></span> <span id="who"></span> <button id="logout" class="link">Изход</button></span>
+    <span class="who"><span id="refreshed" class="refreshed" title="Страницата се обновява сама на всеки 30 s"></span> <span id="who"></span> <button id="my-password" class="link">Смени парола</button> <button id="logout" class="link">Изход</button></span>
   </header>
 
   <main>
@@ -73,7 +74,7 @@
         <label>Фирма <select name="company" class="company-select"><option value="">всички</option></select></label>
         <label>Статус <select name="active"><option value="all">всички</option><option value="yes">активни</option><option value="no">спрени</option></select></label>
         <button type="submit">Покажи</button>
-        <button type="button" id="card-new" class="admin-only">+ Нова карта</button>
+        <button type="button" id="card-new" class="editor-only">+ Нова карта</button>
       </form>
       <p id="cards-summary" class="summary"></p>
       <div class="table-wrap"><table>
@@ -102,6 +103,46 @@
         </table></div>
       </div>
     </section>
+
+    <section id="tab-users" hidden>
+      <form id="user-new" class="filters">
+        <label>Потребителско име <input name="username" required pattern="[A-Za-z0-9._\-@]{3,50}" title="латински букви, цифри, . _ - @ (3–50 знака)" autocomplete="off"></label>
+        <label>Парола (поне 8 знака) <input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+        <label>Права <select name="role">
+          <option value="user">Обикновен</option><option value="admin">Администратор</option><option value="viewer">Само преглед</option>
+        </select></label>
+        <button type="submit">+ Създай потребител</button>
+        <span id="user-msg" class="error"></span>
+      </form>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Потребител</th><th>Права</th><th>Статус</th><th></th></tr></thead>
+        <tbody id="users-body"></tbody>
+      </table></div>
+      <div class="doc">
+        <h3>Какво може всеки</h3>
+        <table class="params">
+          <tr><th></th><th>Администратор</th><th>Обикновен</th><th>Само преглед</th></tr>
+          <tr><td>Зареждания, справки, CSV</td><td>✓</td><td>✓</td><td>✓</td></tr>
+          <tr><td>Карти за МПС – нова / промяна / спиране</td><td>✓</td><td>✓</td><td>—</td></tr>
+          <tr><td>Калибровъчни карти</td><td>✓</td><td>—</td><td>—</td></tr>
+          <tr><td>Колонки, отдалечен достъп, честота на обновяване</td><td>✓</td><td>—</td><td>—</td></tr>
+          <tr><td>API ключове</td><td>✓</td><td>—</td><td>—</td></tr>
+          <tr><td>Потребители</td><td>✓</td><td>—</td><td>—</td></tr>
+        </table>
+        <p class="summary">При смяна на правата, паролата или спиране потребителят излиза автоматично от всички устройства.</p>
+      </div>
+    </section>
+
+    <dialog id="pw-dialog">
+      <form id="pw-form" method="dialog" class="card">
+        <h3 id="pw-title">Смяна на парола</h3>
+        <label id="pw-old-label">Текуща парола <input name="old_password" type="password" autocomplete="current-password"></label>
+        <label>Нова парола (поне 8 знака) <input name="new_password" type="password" minlength="8" required autocomplete="new-password"></label>
+        <label>Нова парола отново <input name="new_password2" type="password" minlength="8" required autocomplete="new-password"></label>
+        <p id="pw-error" class="error" role="alert"></p>
+        <div class="actions"><button type="button" id="pw-cancel" class="secondary">Отказ</button><button type="submit">Запиши</button></div>
+      </form>
+    </dialog>
 
     <dialog id="remote-dialog">
       <form id="remote-form" method="dialog" class="card">

@@ -376,3 +376,77 @@ def test_remote_access_expires(app, client, device):
         c.execute(update(db.devices).values(remote_until=datetime.now(timezone.utc) - timedelta(seconds=1)))
     assert device().json()["remote_until"] is None
     assert client.get("/api/admin/devices").json()[0]["remote_until"] is None
+
+
+# ------------------------------------------------------------------ потребители и права
+def test_users_admin_creates_and_roles(client):
+    login(client)
+    assert client.post("/api/admin/users", json={"username": "ivan", "password": "kratka", "role": "user"}).status_code == 422
+    assert client.post("/api/admin/users", json={"username": "ivan", "password": "parola-123", "role": "boss"}).status_code == 422
+    r = client.post("/api/admin/users", json={"username": "ivan", "password": "parola-123", "role": "user"})
+    assert r.status_code == 200
+    uid = r.json()["id"]
+    assert client.post("/api/admin/users", json={"username": "IVAN", "password": "parola-123", "role": "user"}).status_code == 409
+    assert {u["username"]: u["role"] for u in client.get("/api/admin/users").json()}["ivan"] == "user"
+
+    # обикновен: карти за МПС – да; калибровъчни, колонки, API, потребители – не
+    login(client, "ivan", "parola-123")
+    assert client.get("/api/admin/me").json()["role"] == "user"
+    assert client.put("/api/admin/cards", json={"card_number": "0001000005", "registration": "CB1111AA",
+                                                "company": "Фирма", "active": True}).status_code == 200
+    assert client.put("/api/admin/cards", json={"card_number": "0001000006", "registration": "KALIBROVKA",
+                                                "company": "", "kind": "calibration", "note": "Иван"}).status_code == 403
+    for path in ("/api/admin/devices", "/api/admin/api-clients", "/api/admin/users", "/api/admin/sync-interval"):
+        assert client.get(path).status_code == 403, path
+    assert client.get("/api/admin/transactions").status_code == 200
+
+    # не може да промени съществуваща калибровъчна карта (да я превърне в обикновена)
+    login(client)
+    client.put("/api/admin/cards", json={"card_number": "0001000007", "registration": "KALIBROVKA", "company": "",
+                                         "kind": "calibration", "note": "Петър"})
+    login(client, "ivan", "parola-123")
+    assert client.put("/api/admin/cards", json={"card_number": "0001000007", "registration": "CB2222BB",
+                                                "company": ""}).status_code == 403
+
+    # смяна на права – излиза веднага
+    login(client)
+    other = client.__class__(client.app)
+    login(other, "ivan", "parola-123")
+    assert client.put(f"/api/admin/users/{uid}", json={"role": "viewer"}).status_code == 200
+    assert other.get("/api/admin/me").status_code == 401
+    login(other, "ivan", "parola-123")
+    assert other.put("/api/admin/cards", json={"card_number": "0001000005", "registration": "CB1111AA",
+                                               "company": "Фирма"}).status_code == 403
+
+    # спиране – не може да влезе
+    assert client.put(f"/api/admin/users/{uid}", json={"active": False}).status_code == 200
+    assert other.get("/api/admin/me").status_code == 401
+    assert other.post("/api/admin/login", json={"username": "ivan", "password": "parola-123"}).status_code == 401
+
+    # нова парола от администратор
+    client.put(f"/api/admin/users/{uid}", json={"active": True, "password": "nova-parola-1"})
+    assert other.post("/api/admin/login", json={"username": "ivan", "password": "nova-parola-1"}).status_code == 200
+
+
+def test_last_admin_protected(client):
+    login(client)
+    users = {u["username"]: u["id"] for u in client.get("/api/admin/users").json()}
+    me_id = users["admin"]
+    assert client.put(f"/api/admin/users/{me_id}", json={"role": "user"}).status_code == 409
+    assert client.put(f"/api/admin/users/{me_id}", json={"active": False}).status_code == 409
+    r = client.post("/api/admin/users", json={"username": "admin2", "password": "parola-123", "role": "admin"})
+    other = client.__class__(client.app)
+    login(other, "admin2", "parola-123")
+    assert other.put(f"/api/admin/users/{me_id}", json={"role": "user"}).status_code == 200
+    # admin2 е последният администратор – не може да го спре никой (вкл. себе си)
+    assert other.put(f"/api/admin/users/{r.json()['id']}", json={"active": False}).status_code == 409
+
+
+def test_change_own_password(client):
+    login(client, "viewer", "viewer-pass-123")
+    assert client.post("/api/admin/me/password", json={"old_password": "грешна", "new_password": "nova-parola-1"}).status_code == 403
+    assert client.post("/api/admin/me/password", json={"old_password": "viewer-pass-123", "new_password": "nova-parola-1"}).status_code == 200
+    assert client.get("/api/admin/me").status_code == 200  # текущата сесия остава
+    other = client.__class__(client.app)
+    assert other.post("/api/admin/login", json={"username": "viewer", "password": "viewer-pass-123"}).status_code == 401
+    login(other, "viewer", "nova-parola-1")

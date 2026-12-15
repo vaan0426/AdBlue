@@ -31,9 +31,12 @@ const params = (form) => new URLSearchParams([...new FormData(form)].filter(([, 
 function showLogin() { $("#app").hidden = true; $("#login").hidden = false; }
 function showApp() {
   $("#login").hidden = true; $("#app").hidden = false;
-  $("#who").textContent = `${ME.username} (${ME.role === "admin" ? "администратор" : "преглед"})`;
+  $("#who").textContent = `${ME.username} (${ROLE_LABELS[ME.role] || ME.role})`;
   $$(".admin-only").forEach((e) => (e.hidden = ME.role !== "admin"));
+  $$(".editor-only").forEach((e) => (e.hidden = !canEditCards()));
 }
+const ROLE_LABELS = { admin: "администратор", user: "обикновен", viewer: "само преглед" };
+const canEditCards = () => ME && (ME.role === "admin" || ME.role === "user");
 
 $("#login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -48,8 +51,8 @@ $("#logout").addEventListener("click", async () => { await api("/api/admin/logou
 
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
   $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
-  for (const t of ["tx", "reports", "cards", "devices", "api"]) $(`#tab-${t}`).hidden = t !== b.dataset.tab;
-  ({ tx: loadTx, reports: loadReport, cards: loadCards, devices: loadDevices, api: loadApi })[b.dataset.tab]();
+  for (const t of ["tx", "reports", "cards", "devices", "api", "users"]) $(`#tab-${t}`).hidden = t !== b.dataset.tab;
+  ({ tx: loadTx, reports: loadReport, cards: loadCards, devices: loadDevices, api: loadApi, users: loadUsers })[b.dataset.tab]();
 }));
 
 async function loadCompanies() {
@@ -121,7 +124,8 @@ async function loadCards() {
     el("td", {}, el("span", { className: "tag " + (r.active ? "ok" : "bad") }, r.active ? "активна" : "спряна"),
       ...(r.kind === "calibration" ? [el("span", { className: "tag warn" }, "калибровъчна")] : [])),
     el("td", {}, fmtDT(r.last_fill)), el("td", {}, r.note || ""),
-    el("td", {}, ME.role === "admin" ? el("button", { className: "link", onclick: () => openCard(r) }, "Промени") : ""),
+    el("td", {}, canEditCards() && (ME.role === "admin" || r.kind !== "calibration")
+      ? el("button", { className: "link", onclick: () => openCard(r) }, "Промени") : ""),
   )) : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма карти."))]));
 }
 $("#cards-filter").addEventListener("submit", (e) => { e.preventDefault(); loadCards(); });
@@ -133,7 +137,10 @@ function openCard(r) {
   f.card_number.value = r?.card_number || ""; f.card_number.readOnly = !!r;
   f.registration.value = r?.registration || ""; f.company.value = r?.company || "";
   f.active.checked = r ? r.active : true; f.note.value = r?.note || "";
-  f.kind.value = r?.kind || "vehicle"; kindChanged();
+  f.kind.value = r?.kind || "vehicle";
+  f.kind.querySelector('option[value="calibration"]').hidden = ME.role !== "admin";  // само администратор
+  f.kind.disabled = ME.role !== "admin";
+  kindChanged();
   $("#card-dialog").showModal();
 }
 function kindChanged() {
@@ -273,6 +280,62 @@ $("#api-key-copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("#api-key-value").textContent); $("#api-key-copy").textContent = "Копирано ✓"; }
   catch { getSelection().selectAllChildren($("#api-key-value")); }
   setTimeout(() => ($("#api-key-copy").textContent = "Копирай"), 2000);
+});
+
+// ---------------------------------------------------------------- потребители
+async function loadUsers() {
+  const rows = await api("/api/admin/users");
+  $("#users-body").replaceChildren(...rows.map((u) => {
+    const me = u.username === ME.username;
+    const role = el("select", { disabled: me, title: me ? "собствените права не могат да се сменят" : "",
+      onchange: (e) => updateUser(u, { role: e.target.value }, `Да сменя ли правата на „${u.username}“ на „${ROLE_LABELS[e.target.value]}“?`) },
+      ...Object.entries(ROLE_LABELS).map(([v, t]) => el("option", { value: v, selected: v === u.role }, t)));
+    return el("tr", {}, el("td", {}, u.username + (me ? " (вие)" : "")), el("td", {}, role),
+      el("td", {}, el("span", { className: "tag " + (u.active ? "ok" : "bad") }, u.active ? "активен" : "спрян")),
+      el("td", {},
+        el("button", { className: "link", onclick: () => openPassword(u) }, "Нова парола"), " ",
+        me ? "" : el("button", { className: "link", onclick: () => updateUser(u, { active: !u.active },
+          u.active ? `Да спра ли „${u.username}“? Излиза веднага от всички устройства.` : `Да пусна ли отново „${u.username}“?`) },
+          u.active ? "Спри" : "Пусни")));
+  }));
+}
+async function updateUser(u, body, question) {
+  $("#user-msg").textContent = "";
+  if (question && !confirm(question)) { loadUsers(); return; }
+  try { await api(`/api/admin/users/${u.id}`, { method: "PUT", body: JSON.stringify(body) }); }
+  catch (e) { $("#user-msg").textContent = e.message; }
+  loadUsers();
+}
+$("#user-new").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target.elements;
+  $("#user-msg").textContent = "";
+  try {
+    await api("/api/admin/users", { method: "POST", body: JSON.stringify({ username: f.username.value.trim(), password: f.password.value, role: f.role.value }) });
+    ev.target.reset(); loadUsers();
+  } catch (e) { $("#user-msg").textContent = e.message; }
+});
+
+// Смяна на парола: собствената (с текущата парола) или от администратор за друг потребител
+let PW_USER = null;
+function openPassword(u) {
+  PW_USER = u && u.username !== ME.username ? u : null;
+  const f = $("#pw-form"); f.reset(); $("#pw-error").textContent = "";
+  $("#pw-title").textContent = PW_USER ? `Нова парола за „${PW_USER.username}“` : "Смяна на моята парола";
+  $("#pw-old-label").hidden = !!PW_USER; f.elements.old_password.required = !PW_USER;
+  $("#pw-dialog").showModal();
+}
+$("#my-password").addEventListener("click", () => openPassword(null));
+$("#pw-cancel").addEventListener("click", () => $("#pw-dialog").close());
+$("#pw-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target.elements;
+  if (f.new_password.value !== f.new_password2.value) { $("#pw-error").textContent = "Двете нови пароли не съвпадат."; return; }
+  try {
+    if (PW_USER) await api(`/api/admin/users/${PW_USER.id}`, { method: "PUT", body: JSON.stringify({ password: f.new_password.value }) });
+    else await api("/api/admin/me/password", { method: "POST", body: JSON.stringify({ old_password: f.old_password.value, new_password: f.new_password.value }) });
+    $("#pw-dialog").close(); alert("Паролата е сменена.");
+  } catch (e) { $("#pw-error").textContent = e.message; }
 });
 
 // Самообновяване на отворения раздел на всеки 30 s. Пропуска, ако разделът е скрит, има отворен прозорец
