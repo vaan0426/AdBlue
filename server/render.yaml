@@ -1,0 +1,26 @@
+# Render Blueprint – уеб услуга + PostgreSQL във Франкфурт (най-близо до България).
+# Плановете са минимални платени: безплатната база в Render се изтрива след 30 дни – неприемливо за отчетни данни.
+services:
+  - type: web
+    name: adblue-central
+    runtime: python
+    region: frankfurt
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.asgi:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: DATABASE_URL
+        fromDatabase:
+          name: adblue-db
+          property: connectionString
+      - key: SYNC_INTERVAL_S
+        value: "600"
+
+databases:
+  - name: adblue-db
+    region: frankfurt
+    plan: basic-256mb
+    postgresMajorVersion: "17"

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AdBlue Централа</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <form id="login-form" class="card">
+    <h1>AdBlue Централа</h1>
+    <label>Потребител <input name="username" autocomplete="username" required></label>
+    <label>Парола <input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Вход</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <header class="top">
+    <strong>AdBlue Централа</strong>
+    <nav>
+      <button data-tab="tx" class="tab active">Зареждания</button>
+      <button data-tab="reports" class="tab">Справки</button>
+      <button data-tab="cards" class="tab">Карти</button>
+      <button data-tab="devices" class="tab">Колонки</button>
+    </nav>
+    <span class="who"><span id="who"></span> <button id="logout" class="link">Изход</button></span>
+  </header>
+
+  <main>
+    <section id="tab-tx">
+      <form id="tx-filter" class="filters">
+        <label>От <input type="date" name="date_from"></label>
+        <label>До <input type="date" name="date_to"></label>
+        <label>Рег. № / карта <input name="q" placeholder="CB1234AB"></label>
+        <label>Фирма <select name="company" class="company-select"><option value="">всички</option></select></label>
+        <button type="submit">Покажи</button>
+        <a id="tx-csv" class="button secondary" href="#">Свали CSV</a>
+      </form>
+      <p id="tx-summary" class="summary"></p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Дата/час</th><th>Обект</th><th class="num">Литри</th><th>Карта</th><th>Машина</th><th>Фирма</th><th>Бележки</th></tr></thead>
+        <tbody id="tx-body"></tbody>
+      </table></div>
+    </section>
+
+    <section id="tab-reports" hidden>
+      <form id="rep-filter" class="filters">
+        <label>Справка <select name="kind" id="rep-kind"></select></label>
+        <label>От <input type="date" name="date_from"></label>
+        <label>До <input type="date" name="date_to"></label>
+        <label>Фирма <select name="company" class="company-select"><option value="">всички</option></select></label>
+        <label>Рег. № / карта <input name="q"></label>
+        <button type="submit">Покажи</button>
+        <a id="rep-csv" class="button secondary" href="#">Свали CSV</a>
+      </form>
+      <p id="rep-summary" class="summary"></p>
+      <div class="table-wrap"><table>
+        <thead id="rep-head"></thead>
+        <tbody id="rep-body"></tbody>
+      </table></div>
+    </section>
+
+    <section id="tab-cards" hidden>
+      <form id="cards-filter" class="filters">
+        <label>Търсене <input name="q" placeholder="рег. № или карта"></label>
+        <label>Фирма <select name="company" class="company-select"><option value="">всички</option></select></label>
+        <label>Статус <select name="active"><option value="all">всички</option><option value="yes">активни</option><option value="no">спрени</option></select></label>
+        <button type="submit">Покажи</button>
+        <button type="button" id="card-new" class="admin-only">+ Нова карта</button>
+      </form>
+      <p id="cards-summary" class="summary"></p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Карта</th><th>Машина</th><th>Фирма</th><th>Статус</th><th>Последно зареждане</th><th>Бележка</th><th></th></tr></thead>
+        <tbody id="cards-body"></tbody>
+      </table></div>
+    </section>
+
+    <section id="tab-devices" hidden>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Колонка</th><th>Обект</th><th>Последна връзка</th><th>Карти</th><th>Версия</th><th>Състояние</th></tr></thead>
+        <tbody id="devices-body"></tbody>
+      </table></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="card-dialog">
+  <form id="card-form" method="dialog" class="card">
+    <h2 id="card-dialog-title">Карта</h2>
+    <label>Номер на карта <input name="card_number" required placeholder="0001193046"></label>
+    <label>Рег. номер на МПС <input name="registration" required placeholder="CB1234AB"></label>
+    <label>Фирма <input name="company" list="company-list"></label>
+    <datalist id="company-list"></datalist>
+    <label class="check"><input type="checkbox" name="active" checked> Активна</label>
+    <label>Бележка <input name="note" maxlength="500"></label>
+    <p id="card-error" class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="card-cancel" class="secondary">Отказ</button>
+      <button type="submit" id="card-save">Запази</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

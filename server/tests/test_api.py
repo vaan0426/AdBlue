@@ -1,0 +1,227 @@
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import update
+
+from app import db
+from conftest import API_KEY, login
+
+
+def tx(card="0001193046", liters=12.5, when="2026-12-14T10:00:00+02:00", **kw):
+    return {"id": str(uuid.uuid4()), "card": card, "registration": "", "started_at": when,
+            "liters": liters, **kw}
+
+
+def add_card(client, card="0001193046", reg="CB2652CO", company="Транспрес Грийн", active=True):
+    r = client.put("/api/admin/cards", json={"card_number": card, "registration": reg, "company": company, "active": active})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# ------------------------------------------------------------------ колонка
+def test_device_requires_key(client):
+    assert client.post("/api/device/v1/sync", json={}).status_code == 401
+    assert client.post("/api/device/v1/sync", json={}, headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
+def test_first_sync_gets_full_card_list(client, device):
+    login(client)
+    add_card(client, "0001193046", "CB2652CO")
+    add_card(client, "0001000002", "CB0239OM")
+    r = device(cards_rev=0).json()
+    assert r["cards"]["full"] is True
+    assert {c["card"] for c in r["cards"]["upsert"]} == {"0001193046", "0001000002"}
+    assert r["next_sync_s"] == 600
+
+
+def test_delta_sync_and_deactivation(client, device):
+    login(client)
+    add_card(client, "0001193046", "CB2652CO")
+    rev1 = device(cards_rev=0).json()["cards"]["rev"]
+
+    # нищо ново -> празна делта
+    d = device(cards_rev=rev1).json()["cards"]
+    assert d == {"rev": rev1, "full": False, "upsert": [], "remove": []}
+
+    # спираме картата и добавяме нова
+    add_card(client, "0001193046", "CB2652CO", active=False)
+    add_card(client, "0001000002", "CB0239OM")
+    d = device(cards_rev=rev1).json()["cards"]
+    assert d["full"] is False
+    assert d["remove"] == ["0001193046"]
+    assert [c["card"] for c in d["upsert"]] == ["0001000002"]
+
+
+def test_unchanged_card_does_not_bump_rev(client, device):
+    login(client)
+    add_card(client)
+    rev = device(cards_rev=0).json()["cards"]["rev"]
+    assert add_card(client)["result"] == "unchanged"
+    assert device(cards_rev=rev).json()["cards"]["upsert"] == []
+
+
+def test_server_reset_forces_full_list(client, device):
+    login(client)
+    add_card(client)
+    d = device(cards_rev=999).json()["cards"]  # колонката има ревизия, по-нова от сървъра
+    assert d["full"] is True and len(d["upsert"]) == 1
+
+
+def test_transactions_idempotent(client, device):
+    login(client)
+    add_card(client)
+    t = tx()
+    assert device(transactions=[t]).json()["accepted"] == [t["id"]]
+    assert device(transactions=[t]).json()["accepted"] == [t["id"]]  # повторно изпращане след прекъсване
+    data = client.get("/api/admin/transactions").json()
+    assert data["total_count"] == 1
+    row = data["rows"][0]
+    assert row["registration"] == "CB2652CO" and row["company"] == "Транспрес Грийн"
+    assert row["liters"] == 12.5 and row["site"] == "Божурище"
+
+
+def test_bad_transaction_rejected_others_accepted(client, device):
+    good, bad_card, naive_time = tx(), tx(card="xyz!"), tx(when="2026-12-14T10:00:00")
+    r = device(transactions=[good, bad_card, naive_time]).json()
+    assert r["accepted"] == [good["id"]]
+    assert {x["id"] for x in r["rejected"]} == {bad_card["id"], naive_time["id"]}
+
+
+def test_future_time_flagged(client, device):
+    future = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    device(transactions=[tx(when=future)])
+    login(client)
+    assert "clock_suspect" in client.get("/api/admin/transactions").json()["rows"][0]["flags"]
+
+
+def test_unknown_and_inactive_card_flagged(client, device):
+    login(client)
+    add_card(client, "0001000002", "CB0239OM", active=False)
+    device(transactions=[tx(card="0009999999"), tx(card="0001000002")])
+    flags = {r["card_number"]: r["flags"] for r in client.get("/api/admin/transactions").json()["rows"]}
+    assert "unknown_card" in flags["0009999999"]
+    assert "inactive_card" in flags["0001000002"]
+
+
+def test_device_status_visible(client, device):
+    login(client)
+    device(cards_rev=0, sw_version="2.0.0", status={"signal": -71})
+    d = client.get("/api/admin/devices").json()[0]
+    assert d["sw_version"] == "2.0.0" and d["status"] == {"signal": -71} and d["last_seen_at"]
+
+
+# ------------------------------------------------------------------ права
+def test_admin_requires_login(client):
+    assert client.get("/api/admin/cards").status_code == 401
+    assert client.get("/api/admin/transactions.csv").status_code == 401
+
+
+def test_viewer_cannot_edit(client):
+    login(client, "viewer", "viewer-pass-123")
+    assert client.get("/api/admin/cards").status_code == 200
+    r = client.put("/api/admin/cards", json={"card_number": "1", "registration": "CB1", "company": ""})
+    assert r.status_code == 403
+
+
+def test_wrong_password_and_rate_limit(client):
+    for _ in range(10):
+        assert client.post("/api/admin/login", json={"username": "admin", "password": "x"}).status_code == 401
+    assert client.post("/api/admin/login", json={"username": "admin", "password": "admin-pass-123"}).status_code == 429
+
+
+def test_card_validation(client):
+    login(client)
+    assert client.put("/api/admin/cards", json={"card_number": "abc!", "registration": "CB1"}).status_code == 422
+
+
+# ------------------------------------------------------------------ справки и експорт
+def test_csv_export_matches_legacy_format(client, device):
+    login(client)
+    add_card(client)
+    device(transactions=[tx(liters=3.253, when="2026-08-08T18:23:24+00:00")])
+    body = client.get("/api/admin/transactions.csv").content.decode("utf-8-sig").splitlines()
+    assert body[0] == '"Дата/час";"Обект";"Количество";"Карта";"Машина";"Водач";"Фирма"'
+    # 18:23 UTC = 21:23 българско лятно време
+    assert body[1] == '"2026-08-08 21:23:24";"Божурище";"3.253";"0001193046";"CB2652CO";"";"Транспрес Грийн"'
+
+
+def test_reports(client, device):
+    login(client)
+    add_card(client, "0001193046", "CB2652CO", "Транспрес Грийн")
+    add_card(client, "0001000002", "CB0239OM", "Транспрес Деливъри")
+    device(transactions=[
+        tx("0001193046", 10, "2026-12-09T09:00:00+02:00"),
+        tx("0001193046", 0, "2026-12-10T09:00:00+02:00"),
+        tx("0001000002", 5, "2026-12-10T23:30:00+02:00"),
+        tx("0009999999", 1, "2026-12-10T10:00:00+02:00"),
+    ])
+    v = {r["registration"]: r for r in client.get("/api/admin/reports/by-vehicle").json()["rows"]}
+    assert v["CB2652CO"]["fills"] == 2 and v["CB2652CO"]["zero_fills"] == 1 and v["CB2652CO"]["liters"] == 10
+
+    c = {r["company"]: r["liters"] for r in client.get("/api/admin/reports/by-company").json()["rows"]}
+    assert c == {"Транспрес Грийн": 10, "Транспрес Деливъри": 5, "(без фирма)": 1}
+
+    days = {r["day"]: r["fills"] for r in client.get("/api/admin/reports/by-day").json()["rows"]}
+    assert days == {"2026-12-09": 1, "2026-12-10": 3}  # 23:30 (21:30 UTC) се брои към 10-ти – българско време
+
+    an = client.get("/api/admin/reports/anomalies").json()["rows"]
+    assert {a["card_number"] for a in an} == {"0001193046", "0009999999"}
+
+    filt = client.get("/api/admin/reports/by-day?date_from=2026-12-10&date_to=2026-12-10").json()
+    assert filt["totals"]["fills"] == 3
+
+    csv_text = client.get("/api/admin/reports/by-company.csv").content.decode("utf-8-sig")
+    assert csv_text.splitlines()[0] == '"Фирма";"МПС";"Зареждания";"С 0 L";"Литри"'
+    assert client.get("/api/admin/reports/nope").status_code == 404
+
+
+# ------------------------------------------------------------------ външно API
+def _age_all(app):
+    with app.state.engine.begin() as c:
+        c.execute(update(db.transactions).values(received_at=datetime.now(timezone.utc) - timedelta(minutes=1)))
+
+
+def test_external_api_requires_key(client):
+    assert client.get("/api/v1/transactions").status_code == 401
+    assert client.get("/api/v1/transactions", headers={"X-API-Key": "wrong"}).status_code == 401
+
+
+def test_external_incremental_pull(app, client, device):
+    h = {"X-API-Key": API_KEY}
+    device(transactions=[tx(), tx(), tx()])
+
+    # току-що получени записи се задържат 30 s
+    assert client.get("/api/v1/transactions", headers=h).json()["items"] == []
+
+    _age_all(app)
+    p1 = client.get("/api/v1/transactions?limit=2", headers=h).json()
+    assert len(p1["items"]) == 2 and p1["has_more"] is True
+    p2 = client.get(f"/api/v1/transactions?since_seq={p1['next_seq']}", headers=h).json()
+    assert len(p2["items"]) == 1 and p2["has_more"] is False
+
+    # закъсняло зареждане (старо по дата) идва след курсора
+    device(transactions=[tx(when="2026-01-01T08:00:00+02:00")])
+    _age_all(app)
+    p3 = client.get(f"/api/v1/transactions?since_seq={p2['next_seq']}", headers=h).json()
+    assert len(p3["items"]) == 1 and p3["items"][0]["started_at"].startswith("2026-01-01")
+    assert client.get(f"/api/v1/transactions?since_seq={p3['next_seq']}", headers=h).json()["items"] == []
+
+
+def test_external_cards_and_reports(client, device):
+    login(client)
+    add_card(client)
+    h = {"X-API-Key": API_KEY}
+    cards = client.get("/api/v1/cards", headers=h).json()
+    assert cards[0]["card_number"] == "0001193046" and cards[0]["registration"] == "CB2652CO"
+    assert client.get("/api/v1/reports/by-company", headers=h).status_code == 200
+
+
+def test_openapi_hides_admin(client):
+    paths = client.get("/api/openapi.json").json()["paths"]
+    assert "/api/v1/transactions" in paths and "/api/device/v1/sync" in paths
+    assert not any(p.startswith("/api/admin") for p in paths)
+
+
+def test_health_and_ui(client):
+    assert client.get("/healthz").json()["ok"] is True
+    assert "AdBlue" in client.get("/").text

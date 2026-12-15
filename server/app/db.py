@@ -1,0 +1,138 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, MetaData,
+    String, Table, Text, create_engine, insert, select,
+)
+from sqlalchemy.engine import Engine
+
+metadata = MetaData()
+
+companies = Table(
+    "companies", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", String(200), nullable=False, unique=True),
+)
+
+sites = Table(
+    "sites", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", String(200), nullable=False, unique=True),
+)
+
+cards = Table(
+    "cards", metadata,
+    Column("card_number", String(10), primary_key=True),
+    Column("registration", String(20), nullable=False),
+    Column("company_id", Integer, ForeignKey("companies.id"), nullable=True),
+    Column("active", Boolean, nullable=False, default=True),
+    Column("note", Text, nullable=False, default=""),
+    Column("legacy_number", String(40), nullable=True),
+    # Глобален пореден номер на промяната – за делта синхронизация към колонките.
+    Column("rev", BigInteger, nullable=False, index=True),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("updated_by", String(100), nullable=False, default=""),
+)
+
+devices = Table(
+    "devices", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("name", String(200), nullable=False),
+    Column("site_id", Integer, ForeignKey("sites.id"), nullable=False),
+    Column("key_hash", String(64), nullable=False, unique=True),
+    Column("active", Boolean, nullable=False, default=True),
+    Column("last_seen_at", DateTime(timezone=True), nullable=True),
+    Column("last_cards_rev", BigInteger, nullable=True),
+    Column("sw_version", String(50), nullable=True),
+    Column("last_status", Text, nullable=True),
+)
+
+transactions = Table(
+    "transactions", metadata,
+    # Пореден номер при получаване – курсор за инкрементално теглене от външни системи.
+    Column("seq", Integer, primary_key=True, autoincrement=True),
+    Column("id", String(36), nullable=False, unique=True),  # UUID, генериран от колонката
+    Column("device_id", String(64), ForeignKey("devices.id"), nullable=True),  # NULL = внос от старата система
+    Column("site_id", Integer, ForeignKey("sites.id"), nullable=True),
+    Column("card_number", String(10), nullable=False),
+    Column("registration", String(20), nullable=False, default=""),
+    Column("company_name", String(200), nullable=False, default=""),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("ended_at", DateTime(timezone=True), nullable=True),
+    Column("volume_ml", Integer, nullable=False),
+    Column("pulses", BigInteger, nullable=True),
+    Column("pulses_per_liter", Float, nullable=True),
+    Column("stop_reason", String(40), nullable=False, default=""),
+    Column("flags", String(400), nullable=False, default=""),
+    Column("status", String(20), nullable=False, default="completed"),
+    Column("received_at", DateTime(timezone=True), nullable=False),
+    Index("ix_transactions_started_at", "started_at"),
+    Index("ix_transactions_card", "card_number"),
+)
+
+api_clients = Table(
+    "api_clients", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("name", String(200), nullable=False),
+    Column("key_hash", String(64), nullable=False, unique=True),
+    Column("active", Boolean, nullable=False, default=True),
+    Column("last_used_at", DateTime(timezone=True), nullable=True),
+)
+
+users = Table(
+    "users", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("username", String(100), nullable=False, unique=True),
+    Column("password_hash", String(200), nullable=False),
+    Column("role", String(20), nullable=False, default="viewer"),  # admin | viewer
+    Column("active", Boolean, nullable=False, default=True),
+)
+
+sessions = Table(
+    "sessions", metadata,
+    Column("token_hash", String(64), primary_key=True),
+    Column("user_id", Integer, ForeignKey("users.id"), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+)
+
+meta = Table(
+    "meta", metadata,
+    Column("key", String(50), primary_key=True),
+    Column("value", BigInteger, nullable=False),
+)
+
+audit_log = Table(
+    "audit_log", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("actor", String(100), nullable=False),
+    Column("action", String(50), nullable=False),
+    Column("detail", Text, nullable=False),
+)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def as_utc(dt: datetime | None) -> datetime | None:
+    """SQLite връща naive datetime – винаги записваме UTC, затова го маркираме като UTC."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def make_engine(url: str) -> Engine:
+    kwargs = {"pool_pre_ping": True}
+    if url.startswith("sqlite"):
+        kwargs["connect_args"] = {"check_same_thread": False}
+    return create_engine(url, **kwargs)
+
+
+def init_db(engine: Engine) -> None:
+    metadata.create_all(engine)
+    with engine.begin() as conn:
+        if conn.execute(select(meta.c.key).where(meta.c.key == "card_rev")).first() is None:
+            conn.execute(insert(meta).values(key="card_rev", value=0))

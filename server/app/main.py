@@ -1,0 +1,409 @@
+"""AdBlue централна система – HTTP API + уеб интерфейс."""
+import csv
+import io
+import json
+import time
+from datetime import date, datetime, time as dtime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, insert, or_, select, text, update
+
+from . import VERSION, cardstore, db, reports, security
+from .config import Settings, load_settings
+from .normalize import normalize_card, normalize_registration
+
+STATIC_DIR = Path(__file__).parent / "static"
+COOKIE = "adb_session"
+LOGIN_WINDOW_S, LOGIN_MAX_FAILS = 300, 10
+
+
+class SyncIn(BaseModel):
+    cards_rev: int = Field(0, ge=0)
+    sw_version: str = Field("", max_length=50)
+    transactions: list[dict] = Field(default_factory=list, max_length=500)
+    status: dict = Field(default_factory=dict)
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class CardIn(BaseModel):
+    card_number: str = Field(min_length=1, max_length=40)
+    registration: str = Field(min_length=1, max_length=20)
+    company: str = Field("", max_length=200)
+    active: bool = True
+    note: str = Field("", max_length=500)
+
+
+def iso(dt):
+    dt = db.as_utc(dt)
+    return dt.isoformat() if dt else None
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    engine = db.make_engine(settings.database_url)
+    db.init_db(engine)
+    tz = ZoneInfo(settings.display_tz)
+    failed_logins: dict[str, list[float]] = {}
+
+    app = FastAPI(title="AdBlue Централа – API", version=VERSION, docs_url="/api/docs", redoc_url=None,
+                  openapi_url="/api/openapi.json",
+                  description="Външно API (само четене). Удостоверяване: заглавие `X-API-Key: <ключ>`. "
+                              "Ключ се издава от администратора (`manage.py create-api-client`).")
+    app.state.engine = engine
+
+    def public_openapi():
+        # В документацията се показват само външното API и протоколът на колонката, не админ частта.
+        if app.openapi_schema is None:
+            from fastapi.openapi.utils import get_openapi
+            schema = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
+            schema["paths"] = {p: v for p, v in schema["paths"].items() if p.startswith(("/api/v1/", "/api/device/"))}
+            schema.setdefault("components", {})["securitySchemes"] = {
+                "ApiKey": {"type": "apiKey", "in": "header", "name": "X-API-Key"}}
+            schema["security"] = [{"ApiKey": []}]
+            app.openapi_schema = schema
+        return app.openapi_schema
+
+    app.openapi = public_openapi
+    app.add_middleware(GZipMiddleware, minimum_size=800)  # пести SIM трафик при пълен списък с карти
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "same-origin"
+        if not request.url.path.startswith("/api/docs"):  # Swagger UI зарежда скриптове от CDN
+            resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
+        if request.url.path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    # ------------------------------------------------------------ удостоверяване
+    def device_auth(request: Request) -> dict:
+        h = request.headers.get("authorization", "")
+        if not h.lower().startswith("bearer "):
+            raise HTTPException(401, "липсва ключ на колонката")
+        with engine.connect() as c:
+            row = c.execute(select(db.devices).where(
+                db.devices.c.key_hash == security.token_hash(h[7:].strip()),
+                db.devices.c.active.is_(True))).mappings().first()
+        if row is None:
+            raise HTTPException(401, "невалиден ключ на колонката")
+        return dict(row)
+
+    def current_user(request: Request) -> dict:
+        tok = request.cookies.get(COOKIE)
+        if not tok:
+            raise HTTPException(401, "не сте влезли")
+        with engine.connect() as c:
+            row = c.execute(
+                select(db.users.c.id, db.users.c.username, db.users.c.role, db.sessions.c.expires_at)
+                .join(db.sessions, db.sessions.c.user_id == db.users.c.id)
+                .where(db.sessions.c.token_hash == security.token_hash(tok), db.users.c.active.is_(True))
+            ).mappings().first()
+        if row is None or db.as_utc(row["expires_at"]) < db.utcnow():
+            raise HTTPException(401, "сесията е изтекла")
+        return dict(row)
+
+    def admin_user(user: dict = Depends(current_user)) -> dict:
+        if user["role"] != "admin":
+            raise HTTPException(403, "нямате права за промяна")
+        return user
+
+    # ------------------------------------------------------------ колонка
+    @app.post("/api/device/v1/sync", tags=["Колонка"],
+              summary="Синхронизация на колонката (Authorization: Bearer <ключ на колонката>)")
+    def device_sync(body: SyncIn, device: dict = Depends(device_auth)):
+        now = db.utcnow()
+        with engine.begin() as conn:
+            accepted, rejected = cardstore.store_transactions(conn, device, body.transactions, now)
+            delta = cardstore.cards_delta(conn, body.cards_rev)
+            conn.execute(update(db.devices).where(db.devices.c.id == device["id"]).values(
+                last_seen_at=now, sw_version=body.sw_version, last_cards_rev=body.cards_rev,
+                last_status=json.dumps(body.status, ensure_ascii=False, default=str)[:4000]))
+        return {"server_time": now.isoformat(), "accepted": accepted, "rejected": rejected,
+                "cards": delta, "next_sync_s": settings.sync_interval_s}
+
+    # ------------------------------------------------------------ вход
+    @app.post("/api/admin/login")
+    def login(body: LoginIn, request: Request, response: Response):
+        ip = request.client.host if request.client else "?"
+        now_s = time.monotonic()
+        recent = [t for t in failed_logins.get(ip, []) if now_s - t < LOGIN_WINDOW_S]
+        failed_logins[ip] = recent
+        if len(recent) >= LOGIN_MAX_FAILS:
+            raise HTTPException(429, "твърде много опити, изчакайте 5 минути")
+        with engine.begin() as conn:
+            u = conn.execute(select(db.users).where(
+                db.users.c.username == body.username.strip(), db.users.c.active.is_(True))).mappings().first()
+            if u is None or not security.verify_password(body.password, u["password_hash"]):
+                recent.append(now_s)
+                raise HTTPException(401, "грешно име или парола")
+            tok = security.new_token()
+            now = db.utcnow()
+            conn.execute(delete(db.sessions).where(db.sessions.c.expires_at < now))
+            conn.execute(insert(db.sessions).values(
+                token_hash=security.token_hash(tok), user_id=u["id"],
+                expires_at=now + timedelta(hours=settings.session_hours)))
+        failed_logins.pop(ip, None)
+        response.set_cookie(COOKIE, tok, httponly=True, secure=settings.cookie_secure, samesite="strict",
+                            max_age=settings.session_hours * 3600, path="/")
+        return {"username": u["username"], "role": u["role"]}
+
+    @app.post("/api/admin/logout")
+    def logout(request: Request, response: Response):
+        tok = request.cookies.get(COOKIE)
+        if tok:
+            with engine.begin() as conn:
+                conn.execute(delete(db.sessions).where(db.sessions.c.token_hash == security.token_hash(tok)))
+        response.delete_cookie(COOKIE, path="/")
+        return {"ok": True}
+
+    @app.get("/api/admin/me")
+    def me(user: dict = Depends(current_user)):
+        return {"username": user["username"], "role": user["role"]}
+
+    # ------------------------------------------------------------ карти
+    @app.get("/api/admin/companies")
+    def list_companies(user: dict = Depends(current_user)):
+        with engine.connect() as c:
+            return [r.name for r in c.execute(select(db.companies.c.name).order_by(db.companies.c.name))]
+
+    @app.get("/api/admin/cards")
+    def list_cards(q: str = "", company: str = "", active: str = "all", user: dict = Depends(current_user)):
+        last_fill = (select(db.transactions.c.card_number, func.max(db.transactions.c.started_at).label("last_fill"))
+                     .group_by(db.transactions.c.card_number).subquery())
+        stmt = (select(db.cards.c.card_number, db.cards.c.registration, db.companies.c.name.label("company"),
+                       db.cards.c.active, db.cards.c.note, db.cards.c.legacy_number,
+                       db.cards.c.updated_at, db.cards.c.updated_by, last_fill.c.last_fill)
+                .select_from(db.cards
+                             .outerjoin(db.companies, db.cards.c.company_id == db.companies.c.id)
+                             .outerjoin(last_fill, last_fill.c.card_number == db.cards.c.card_number)))
+        if q.strip():
+            conds = [db.cards.c.registration.contains(normalize_registration(q)),
+                     db.cards.c.card_number.contains(q.strip())]
+            try:
+                conds.append(db.cards.c.card_number == normalize_card(q))
+            except ValueError:
+                pass
+            stmt = stmt.where(or_(*conds))
+        if company:
+            stmt = stmt.where(db.companies.c.name == company)
+        if active in ("yes", "no"):
+            stmt = stmt.where(db.cards.c.active.is_(active == "yes"))
+        stmt = stmt.order_by(db.companies.c.name, db.cards.c.registration)
+        with engine.connect() as c:
+            return [{**dict(r), "updated_at": iso(r.updated_at), "last_fill": iso(r.last_fill)}
+                    for r in c.execute(stmt).mappings()]
+
+    @app.put("/api/admin/cards")
+    def save_card(body: CardIn, user: dict = Depends(admin_user)):
+        try:
+            with engine.begin() as conn:
+                result = cardstore.upsert_card(
+                    conn, card_number=body.card_number, registration=body.registration,
+                    company=body.company, active=body.active, note=body.note, actor=user["username"])
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        return {"result": result, "card_number": normalize_card(body.card_number)}
+
+    # ------------------------------------------------------------ зареждания
+    def tx_query(date_from: date | None, date_to: date | None, q: str, company: str):
+        t = db.transactions
+        stmt = (select(t, db.sites.c.name.label("site"), db.devices.c.name.label("device"))
+                .select_from(t.outerjoin(db.sites, t.c.site_id == db.sites.c.id)
+                             .outerjoin(db.devices, t.c.device_id == db.devices.c.id)))
+        if date_from:
+            stmt = stmt.where(t.c.started_at >= datetime.combine(date_from, dtime.min, tz).astimezone(timezone.utc))
+        if date_to:
+            end = datetime.combine(date_to + timedelta(days=1), dtime.min, tz).astimezone(timezone.utc)
+            stmt = stmt.where(t.c.started_at < end)
+        if q.strip():
+            stmt = stmt.where(or_(t.c.registration.contains(normalize_registration(q)),
+                                  t.c.card_number.contains(q.strip())))
+        if company:
+            stmt = stmt.where(t.c.company_name == company)
+        return stmt.order_by(t.c.started_at.desc())
+
+    def tx_row(r) -> dict:
+        return {"id": r.id, "started_at": iso(r.started_at), "ended_at": iso(r.ended_at),
+                "site": r.site or "", "device": r.device or "", "card_number": r.card_number,
+                "registration": r.registration, "company": r.company_name,
+                "liters": r.volume_ml / 1000, "stop_reason": r.stop_reason,
+                "flags": [f for f in r.flags.split(",") if f], "status": r.status}
+
+    @app.get("/api/admin/transactions")
+    def list_transactions(date_from: date | None = None, date_to: date | None = None, q: str = "",
+                          company: str = "", limit: int = Query(1000, ge=1, le=10000),
+                          user: dict = Depends(current_user)):
+        stmt = tx_query(date_from, date_to, q, company)
+        sub = stmt.order_by(None).subquery()
+        with engine.connect() as c:
+            totals = c.execute(select(func.count(), func.coalesce(func.sum(sub.c.volume_ml), 0))).one()
+            rows = [tx_row(r) for r in c.execute(stmt.limit(limit))]
+        return {"total_count": totals[0], "total_liters": totals[1] / 1000, "rows": rows}
+
+    @app.get("/api/admin/transactions.csv")
+    def export_csv(date_from: date | None = None, date_to: date | None = None, q: str = "",
+                   company: str = "", user: dict = Depends(current_user)):
+        """Същият формат като стария Export_adblue: разделител ';', всичко в кавички."""
+        with engine.connect() as c:
+            rows = c.execute(tx_query(date_from, date_to, q, company).limit(200_000)).all()
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter=";", quoting=csv.QUOTE_ALL, lineterminator="\n")
+        w.writerow(["Дата/час", "Обект", "Количество", "Карта", "Машина", "Водач", "Фирма"])
+        for r in rows:
+            w.writerow([db.as_utc(r.started_at).astimezone(tz).strftime("%Y-%m-%d %H:%M:%S"), r.site or "",
+                        f"{r.volume_ml / 1000:.3f}", r.card_number, r.registration, "", r.company_name])
+        name = f"Export_adblue_{date_from or 'all'}_{date_to or 'all'}.csv"
+        return StreamingResponse(iter(["﻿" + buf.getvalue()]), media_type="text/csv; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    # ------------------------------------------------------------ справки (уеб)
+    def report_csv(rep: dict, filename: str) -> StreamingResponse:
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter=";", quoting=csv.QUOTE_ALL, lineterminator="\n")
+        w.writerow([c["label"] for c in rep["columns"]])
+        for r in rep["rows"]:
+            w.writerow([(f"{r[c['key']]:.3f}".replace(".", ",") if isinstance(r[c["key"]], float) else r[c["key"]])
+                        for c in rep["columns"]])
+        return StreamingResponse(iter(["﻿" + buf.getvalue()]), media_type="text/csv; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+    def run_report(kind, date_from, date_to, company, q):
+        try:
+            with engine.connect() as c:
+                return reports.build(c, kind, date_from, date_to, company, q, tz)
+        except KeyError:
+            raise HTTPException(404, f"няма справка '{kind}'; налични: {', '.join(reports.KINDS)}")
+
+    @app.get("/api/admin/reports")
+    def list_reports(user: dict = Depends(current_user)):
+        return [{"kind": k, "title": v} for k, v in reports.KINDS.items()]
+
+    # .csv трябва да е преди /{kind}, иначе {kind} хваща "by-day.csv"
+    @app.get("/api/admin/reports/{kind}.csv")
+    def admin_report_csv(kind: str, date_from: date | None = None, date_to: date | None = None,
+                         company: str = "", q: str = "", user: dict = Depends(current_user)):
+        rep = run_report(kind, date_from, date_to, company, q)
+        return report_csv(rep, f"spravka_{kind}_{date_from or 'all'}_{date_to or 'all'}.csv")
+
+    @app.get("/api/admin/reports/{kind}")
+    def admin_report(kind: str, date_from: date | None = None, date_to: date | None = None,
+                     company: str = "", q: str = "", user: dict = Depends(current_user)):
+        return run_report(kind, date_from, date_to, company, q)
+
+    # ------------------------------------------------------------ външно API v1
+    def api_client(request: Request) -> dict:
+        key = request.headers.get("x-api-key", "").strip()
+        if not key:
+            raise HTTPException(401, "липсва X-API-Key")
+        with engine.begin() as c:
+            row = c.execute(select(db.api_clients).where(
+                db.api_clients.c.key_hash == security.token_hash(key),
+                db.api_clients.c.active.is_(True))).mappings().first()
+            if row is None:
+                raise HTTPException(401, "невалиден API ключ")
+            c.execute(update(db.api_clients).where(db.api_clients.c.id == row["id"])
+                      .values(last_used_at=db.utcnow()))
+        return dict(row)
+
+    def ext_tx(r) -> dict:
+        return {"seq": r.seq, "id": r.id, "started_at": iso(r.started_at), "ended_at": iso(r.ended_at),
+                "received_at": iso(r.received_at), "site": r.site or "", "device_id": r.device_id,
+                "card_number": r.card_number, "registration": r.registration, "company": r.company_name,
+                "liters": r.volume_ml / 1000, "pulses": r.pulses, "stop_reason": r.stop_reason,
+                "flags": [f for f in r.flags.split(",") if f], "status": r.status}
+
+    @app.get("/api/v1/transactions", tags=["Външно API"],
+             summary="Зареждания – инкрементално (since_seq) или за период")
+    def v1_transactions(since_seq: int = Query(0, ge=0, description="Върни записи с seq > since_seq. "
+                                               "Подайте next_seq от предишния отговор."),
+                        date_from: date | None = Query(None, description="По дата на зареждане (българско време)"),
+                        date_to: date | None = None, company: str = "", registration: str = "",
+                        limit: int = Query(1000, ge=1, le=5000), client: dict = Depends(api_client)):
+        """Препоръчителна интеграция: на всеки N минути викайте с последния `next_seq`.
+        Получавате и закъснели зареждания (колонката е била без връзка), защото `seq` е по реда на получаване."""
+        t = db.transactions
+        stmt = (select(t, db.sites.c.name.label("site"))
+                .select_from(t.outerjoin(db.sites, t.c.site_id == db.sites.c.id))
+                .where(t.c.seq > since_seq,
+                       # 30 s буфер: запис с по-малък seq, чиято транзакция още не е потвърдена, не се прескача
+                       t.c.received_at < db.utcnow() - timedelta(seconds=30)))
+        start, end = reports.period_bounds(date_from, date_to, tz)
+        if start:
+            stmt = stmt.where(t.c.started_at >= start)
+        if end:
+            stmt = stmt.where(t.c.started_at < end)
+        if company:
+            stmt = stmt.where(t.c.company_name == company)
+        if registration:
+            stmt = stmt.where(t.c.registration == normalize_registration(registration))
+        with engine.connect() as c:
+            rows = c.execute(stmt.order_by(t.c.seq).limit(limit + 1)).all()
+        has_more = len(rows) > limit
+        items = [ext_tx(r) for r in rows[:limit]]
+        return {"items": items, "next_seq": items[-1]["seq"] if items else since_seq, "has_more": has_more}
+
+    @app.get("/api/v1/cards", tags=["Външно API"], summary="Карти с МПС и фирма")
+    def v1_cards(active: bool | None = None, company: str = "", client: dict = Depends(api_client)):
+        stmt = (select(db.cards.c.card_number, db.cards.c.registration, db.companies.c.name.label("company"),
+                       db.cards.c.active, db.cards.c.updated_at)
+                .select_from(db.cards.outerjoin(db.companies, db.cards.c.company_id == db.companies.c.id)))
+        if active is not None:
+            stmt = stmt.where(db.cards.c.active.is_(active))
+        if company:
+            stmt = stmt.where(db.companies.c.name == company)
+        with engine.connect() as c:
+            return [{"card_number": r.card_number, "registration": r.registration, "company": r.company or "",
+                     "active": r.active, "updated_at": iso(r.updated_at)}
+                    for r in c.execute(stmt.order_by(db.cards.c.card_number))]
+
+    @app.get("/api/v1/reports/{kind}", tags=["Външно API"],
+             summary="Справка: by-vehicle | by-company | by-day | anomalies")
+    def v1_report(kind: str, date_from: date | None = None, date_to: date | None = None, company: str = "",
+                  client: dict = Depends(api_client)):
+        return run_report(kind, date_from, date_to, company, "")
+
+    # ------------------------------------------------------------ колонки
+    @app.get("/api/admin/devices")
+    def list_devices(user: dict = Depends(current_user)):
+        with engine.connect() as c:
+            rev = cardstore.current_rev(c)
+            rows = c.execute(select(db.devices, db.sites.c.name.label("site"))
+                             .join(db.sites, db.devices.c.site_id == db.sites.c.id)
+                             .order_by(db.devices.c.id)).mappings().all()
+        out = []
+        for r in rows:
+            try:
+                status = json.loads(r["last_status"]) if r["last_status"] else {}
+            except ValueError:
+                status = {}
+            out.append({"id": r["id"], "name": r["name"], "site": r["site"], "active": r["active"],
+                        "last_seen_at": iso(r["last_seen_at"]), "sw_version": r["sw_version"],
+                        "cards_up_to_date": r["last_cards_rev"] == rev, "status": status})
+        return out
+
+    # ------------------------------------------------------------ системни
+    @app.get("/healthz")
+    def healthz():
+        with engine.connect() as c:
+            c.execute(text("SELECT 1"))
+        return {"ok": True, "version": VERSION}
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    return app

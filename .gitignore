@@ -1,0 +1,26 @@
+# ── НИКОГА в Git (хранилището е публично) ──────────────────────────────
+# пароли, ключове, Wi-Fi
+secrets/
+SD_KARTA/
+**/local_dev_secrets.json
+.env
+*.pem
+*.key
+# карти, регистрации, фирми, история на зарежданията, старата система
+data/
+controller/deploy/cards_seed.json
+controller/deploy/config.bozhurishte.json
+*.db
+*.db-*
+*.log
+*.csv
+# работни бележки (IP, достъп, вътрешно състояние)
+CLAUDE.md
+ZA_*.md
+ZA_*.txt
+
+# ── служебни ─────────────────────────────────────────────────────────
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc

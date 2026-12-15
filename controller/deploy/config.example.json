@@ -1,0 +1,61 @@
+{
+  "_comment": "ПРИМЕР. Копира се като /etc/adblue/config.json; реалните калибровъчни карти и device_key не се пазят в Git.",
+  "device_id": "bozhurishte-1",
+  "server_url": "",
+  "device_key": "",
+  "sync_interval_s": 600,
+  "db_path": "/var/lib/adblue/station.db",
+  "hal": "gpiod",
+  "gpio": {
+    "_comment": "Потвърдено на място 14.12.2026: DI1 = разходомер; Relay1+Relay2 (BCM5+6) = фаза+нула на помпата, ВКЛ=HIGH; STOP е на дисплея.",
+    "chip": "/dev/gpiochip0",
+    "flow_pin": 13,
+    "flow_edge": "falling",
+    "flow_debounce_us": 2000,
+    "flow_check_pin": null,
+    "_flow_check_pin": "сложете 19, когато канал B на MGI-40 BLUE е свързан на DI2",
+    "stop_pin": null,
+    "pump_pins": [5, 6],
+    "pump_active_high": true
+  },
+  "rfid": {
+    "_comment": "Gwiot USB-Reader (0416:5021) – USB клавиатура, потвърдено 14.12.2026",
+    "type": "hid",
+    "port": "/dev/input/by-id/*Reader*event-kbd",
+    "format": "auto",
+    "repeat_ignore_s": 3.0
+  },
+  "dispense": {
+    "_comment": "Нов разходомер GESPASA MGI-40 BLUE F1\" – 94 ±2% имп/L на канал (номинално). След монтаж: калибрация с картата и мерителен съд.",
+    "pulses_per_liter": 94.0,
+    "calibration_id": "gespasa-mgi40blue-nominal-94",
+    "auth_timeout_s": 20,
+    "flow_end_s": 10,
+    "settle_s": 3,
+    "max_liters": 100,
+    "max_duration_s": 300,
+    "max_flow_lpm": 45
+  },
+  "calibration": {
+    "_comment": "Нова карта (14.12.2026) + калибровъчните карти от старата система (вид 4 в cards на Viamons)",
+    "cards": [],
+    "step_l": 0.01,
+    "big_step_l": 0.1,
+    "max_liters": 50,
+    "max_change_pct": 15,
+    "adjust_timeout_s": 600
+  },
+  "hmi": {
+    "_comment": "Kinco GL043E, Modbus RTU, дисплеят е master (Modbus RTU Extend). Старата система: HPORT=SC0 -> кабелът е на RS485 (/dev/ttySC0).",
+    "enabled": true,
+    "mode": "rtu",
+    "serial_port": "/dev/ttySC0",
+    "rs485": true,
+    "baud": 115200,
+    "unit_id": 1
+  },
+  "duty": {
+    "max_on_s": 1200,
+    "min_off_s": 1200
+  }
+}
