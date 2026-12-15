@@ -25,8 +25,9 @@ def http_post(url: str, body: dict, headers: dict, timeout: float = 60) -> dict:
 
 
 class SyncClient:
-    def __init__(self, cfg, store, status_fn, post=http_post):
+    def __init__(self, cfg, store, status_fn, post=http_post, on_reply=None):
         self.cfg, self.store, self.status_fn, self.post = cfg, store, status_fn, post
+        self.on_reply = on_reply  # получава целия отговор на централата (напр. remote_until)
 
     def sync_once(self) -> float:
         """Една синхронизация. Връща след колко секунди да е следващата."""
@@ -40,6 +41,11 @@ class SyncClient:
             log.error("централата отхвърли зареждане %s: %s", r.get("id"), r.get("error"))
         self.store.apply_cards(d["cards"])
         self.store.put("last_sync", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        if self.on_reply:
+            try:
+                self.on_reply(d)
+            except Exception:  # noqa: BLE001 – не бива да спира синхронизацията
+                log.exception("обработка на отговора на централата")
         c = d["cards"]
         log.info("синхронизация: изпратени %d, карти %s (+%d/-%d), rev %s", len(d["accepted"]),
                  "пълен списък" if c["full"] else "промени", len(c["upsert"]), len(c["remove"]), c["rev"])

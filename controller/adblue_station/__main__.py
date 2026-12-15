@@ -22,6 +22,7 @@ from .display import LogDisplay
 from .hal import GpiodHal, MockHal
 from .station import Station
 from .store import Store
+from .remote import RemoteAccess
 from .sync import SyncClient
 
 log = logging.getLogger("main")
@@ -97,9 +98,14 @@ def main():
                 ModbusServer(cfg.hmi.host, cfg.hmi.port, station.hmi, buttons.put).start()
         except OSError as e:  # колонката работи и без дисплея
             log.error("Modbus за дисплея не стартира: %s", e)
+    remote = RemoteAccess(cfg.remote_cmd, busy_fn=lambda: bool(store.open_sessions()))
+    remote.close_on_start()
+    if remote.enabled:
+        threading.Thread(target=remote.loop, args=(stop,), name="remote", daemon=True).start()
     if cfg.server_url:
-        threading.Thread(target=SyncClient(cfg, store, station.status).run, args=(stop,), name="sync",
-                         daemon=True).start()
+        client = SyncClient(cfg, store, lambda: {**station.status(), "remote": remote.status()},
+                            on_reply=lambda d: remote.set_until(d.get("remote_until")))
+        threading.Thread(target=client.run, args=(stop,), name="sync", daemon=True).start()
     else:
         log.warning("няма server_url – работи само локално")
 

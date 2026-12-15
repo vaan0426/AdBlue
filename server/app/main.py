@@ -180,6 +180,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for action, detail in remote_events(device["id"], old_status, body.status):
                 cardstore.audit(conn, f"колонка {device['id']}", action, detail)
             next_sync = sync_interval(conn)
+            if until and until > now:  # докато е разрешен отдалечен достъп – обаждане поне всяка минута,
+                next_sync = min(next_sync, 60)  # за да се затвори бързо при „Затвори“
         return {"server_time": now.isoformat(), "accepted": accepted, "rejected": rejected,
                 "cards": delta, "next_sync_s": next_sync,
                 "remote_until": until.isoformat() if until and until > now else None}

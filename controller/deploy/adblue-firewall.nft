@@ -1,0 +1,19 @@
+#!/usr/sbin/nft -f
+# /etc/adblue/adblue-firewall.nft – зарежда се от adblue-firewall.service при старт.
+# * 4G (wwan0): не се приема нищо ново отвън (само отговори на връзки, отворени от колонката).
+# * Tailscale (tailscale0): само SSH (порт 22); всичко друго – отказано.
+# * Wi-Fi/кабел в обекта: както досега (локален достъп за поддръжка).
+table inet adblue_fw
+delete table inet adblue_fw
+table inet adblue_fw {
+  chain input {
+    type filter hook input priority 0; policy accept;
+    ct state established,related accept
+    iifname "lo" accept
+    iifname "wwan*" udp dport 68 accept          # DHCP от оператора
+    iifname "wwan*" icmp type { echo-reply, destination-unreachable, time-exceeded } accept
+    iifname "wwan*" counter drop
+    iifname "tailscale0" tcp dport 22 accept
+    iifname "tailscale0" counter drop
+  }
+}
