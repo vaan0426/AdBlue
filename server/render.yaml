@@ -2,7 +2,7 @@
 # Плановете са минимални платени: безплатната база в Render се изтрива след 30 дни – неприемливо за отчетни данни.
 services:
   - type: web
-    name: adblue-central
+    name: transpress-adblue   # адрес https://transpress-adblue.onrender.com (15.12.2026; преди adblue-central)
     runtime: python
     region: frankfurt
     plan: starter
