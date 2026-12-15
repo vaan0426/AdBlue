@@ -175,6 +175,24 @@ def test_reports(client, device):
     assert client.get("/api/admin/reports/nope").status_code == 404
 
 
+def test_search_bar(client, device):
+    login(client)
+    add_card(client, "0001193046", "CB2652CO", "Транспрес Грийн")
+    add_card(client, "0001000002", "CB0239OM", "Транспрес Деливъри")
+    device(transactions=[tx("0001193046", 10), tx("0001000002", 5)])
+
+    def regs(q):
+        return {r["registration"] for r in client.get("/api/admin/transactions", params={"q": q}).json()["rows"]}
+    assert regs("Деливъри") == {"CB0239OM"}          # по фирма
+    assert regs("cb 2652") == {"CB2652CO"}           # по рег. № – малки букви, на части
+    assert regs("1193") == {"CB2652CO"}              # по част от карта
+    assert regs("Транспрес") == {"CB2652CO", "CB0239OM"}
+    assert regs("Транспрес 0239") == {"CB0239OM"}    # всички думи трябва да съвпаднат
+    assert regs("няма-такъв") == set()
+    rep = client.get("/api/admin/reports/by-vehicle", params={"q": "Грийн"}).json()
+    assert [r["registration"] for r in rep["rows"]] == ["CB2652CO"]
+
+
 # ------------------------------------------------------------------ външно API
 def _age_all(app):
     with app.state.engine.begin() as c:

@@ -34,9 +34,9 @@
   <main>
     <section id="tab-tx">
       <form id="tx-filter" class="filters">
+        <input type="search" name="q" class="searchbar" placeholder="🔍 Търсене: рег. №, карта или фирма…" autocomplete="off">
         <label>От <input type="date" name="date_from"></label>
         <label>До <input type="date" name="date_to"></label>
-        <label>Рег. № / карта <input name="q" placeholder="CB1234AB"></label>
         <label>Фирма <select name="company" class="company-select"><option value="">всички</option></select></label>
         <button type="submit">Покажи</button>
         <a id="tx-csv" class="button secondary" href="#">Свали CSV</a>
@@ -50,11 +50,11 @@
 
     <section id="tab-reports" hidden>
       <form id="rep-filter" class="filters">
+        <input type="search" name="q" class="searchbar" placeholder="🔍 Търсене: рег. №, карта или фирма…" autocomplete="off">
         <label>Справка <select name="kind" id="rep-kind"></select></label>
         <label>От <input type="date" name="date_from"></label>
         <label>До <input type="date" name="date_to"></label>
         <label>Фирма <select name="company" class="company-select"><option value="">всички</option></select></label>
-        <label>Рег. № / карта <input name="q"></label>
         <button type="submit">Покажи</button>
         <a id="rep-csv" class="button secondary" href="#">Свали CSV</a>
       </form>

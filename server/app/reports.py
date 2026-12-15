@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.engine import Connection
 
 from . import db
@@ -40,6 +40,19 @@ def period_bounds(date_from: date | None, date_to: date | None, tz: ZoneInfo):
     return start, end
 
 
+def search_condition(q: str):
+    """Търсачката: всяка дума трябва да се намери в рег. №, номер на карта или фирма (без значение малки/главни)."""
+    t = db.transactions
+    conds = []
+    for w in q.split():
+        reg = normalize_registration(w)
+        alts = [t.c.card_number.contains(w), t.c.company_name.ilike(f"%{w}%")]
+        if reg:
+            alts.append(t.c.registration.contains(reg))
+        conds.append(or_(*alts))
+    return and_(*conds) if conds else None
+
+
 def _fetch(conn: Connection, start, end, company: str, q: str):
     t = db.transactions
     stmt = (select(t.c.started_at, t.c.card_number, t.c.registration, t.c.company_name, t.c.volume_ml, t.c.flags)
@@ -51,7 +64,7 @@ def _fetch(conn: Connection, start, end, company: str, q: str):
     if company:
         stmt = stmt.where(t.c.company_name == company)
     if q.strip():
-        stmt = stmt.where(or_(t.c.registration.contains(normalize_registration(q)), t.c.card_number.contains(q.strip())))
+        stmt = stmt.where(search_condition(q))
     return conn.execute(stmt.order_by(t.c.started_at).limit(500_000)).all()
 
 

@@ -238,8 +238,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             end = datetime.combine(date_to + timedelta(days=1), dtime.min, tz).astimezone(timezone.utc)
             stmt = stmt.where(t.c.started_at < end)
         if q.strip():
-            stmt = stmt.where(or_(t.c.registration.contains(normalize_registration(q)),
-                                  t.c.card_number.contains(q.strip())))
+            stmt = stmt.where(reports.search_condition(q))
         if company:
             stmt = stmt.where(t.c.company_name == company)
         return stmt.order_by(t.c.started_at.desc())

@@ -63,10 +63,13 @@ async function loadCompanies() {
 }
 
 // ---------------------------------------------------------------- зареждания
+let txSeq = 0, repSeq = 0;  // при бързо писане – показва се само отговорът на последната заявка
 async function loadTx() {
+  const my = ++txSeq;
   const p = params($("#tx-filter"));
   $("#tx-csv").href = "/api/admin/transactions.csv?" + p;
   const d = await api("/api/admin/transactions?" + p);
+  if (my !== txSeq) return;
   $("#tx-summary").textContent = `${d.total_count} зареждания · ${fmtL(d.total_liters)} L` + (d.rows.length < d.total_count ? ` (показани последните ${d.rows.length})` : "");
   $("#tx-body").replaceChildren(...(d.rows.length ? d.rows.map((r) => el("tr", {},
     el("td", {}, fmtDT(r.started_at)), el("td", {}, r.site), el("td", { className: "num" }, fmtL(r.liters)),
@@ -84,10 +87,12 @@ async function loadReport() {
     const kinds = await api("/api/admin/reports");
     sel.replaceChildren(...kinds.map((k) => el("option", { value: k.kind }, k.title)));
   }
+  const my = ++repSeq;
   const p = params($("#rep-filter"));
   const kind = p.get("kind"); p.delete("kind");
   $("#rep-csv").href = `/api/admin/reports/${kind}.csv?` + p;
   const d = await api(`/api/admin/reports/${kind}?` + p);
+  if (my !== repSeq) return;
   $("#rep-summary").textContent = `${d.title}: ${d.rows.length} реда · общо ${d.totals.fills} зареждания · ${fmtL(d.totals.liters)} L · с 0 L: ${d.totals.zero_fills}`;
   $("#rep-head").replaceChildren(el("tr", {}, ...d.columns.map((c) => el("th", { className: typeof d.rows[0]?.[c.key] === "number" ? "num" : "" }, c.label))));
   $("#rep-body").replaceChildren(...(d.rows.length ? d.rows.map((r) => el("tr", {}, ...d.columns.map((c) => {
@@ -97,6 +102,15 @@ async function loadReport() {
 }
 $("#rep-filter").addEventListener("submit", (e) => { e.preventDefault(); loadReport(); });
 $("#rep-kind").addEventListener("change", () => loadReport());
+
+// Търсачката търси, докато се пише (0,35 s след последния знак); смяна на дата/фирма също обновява веднага.
+function liveSearch(form, load) {
+  let timer = null;
+  form.querySelector(".searchbar").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load().catch(() => {}), 350); });
+  form.querySelectorAll("select:not(#rep-kind), input[type=date]").forEach((e) => e.addEventListener("change", () => load().catch(() => {})));
+}
+liveSearch($("#tx-filter"), loadTx);
+liveSearch($("#rep-filter"), loadReport);
 
 // ---------------------------------------------------------------- карти
 async function loadCards() {
