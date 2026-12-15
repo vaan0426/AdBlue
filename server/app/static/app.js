@@ -161,7 +161,7 @@ async function loadDevices() {
   const rows = await api("/api/admin/devices");
   $("#devices-body").replaceChildren(...(rows.length ? rows.map((r) => {
     const ageMin = r.last_seen_at ? (Date.now() - new Date(r.last_seen_at)) / 60000 : Infinity;
-    const online = ageMin < 25 ? ["на линия", "ok"] : ["няма връзка", "bad"];
+    const online = ageMin < 3 ? ["на линия", "ok"] : ["няма връзка", "bad"];  // колонката се обажда всяка минута
     return el("tr", {}, el("td", {}, r.name), el("td", {}, r.site), el("td", {}, fmtDT(r.last_seen_at)),
       el("td", {}, el("span", { className: "tag " + (r.cards_up_to_date ? "ok" : "warn") }, r.cards_up_to_date ? "актуални" : "чака синхронизация")),
       el("td", {}, r.sw_version || "—"), el("td", {}, el("span", { className: "tag " + online[1] }, online[0])));
@@ -202,10 +202,29 @@ $("#api-key-copy").addEventListener("click", async () => {
   setTimeout(() => ($("#api-key-copy").textContent = "Копирай"), 2000);
 });
 
+// Самообновяване на отворения раздел на всеки 30 s. Пропуска, ако разделът е скрит, има отворен прозорец
+// (редакция на карта) или в момента се пише в поле – да не се губи въведеното.
+const REFRESH_MS = 30000;
+const LOADERS = { tx: () => loadTx(), reports: () => loadReport(), cards: () => loadCards(), devices: () => loadDevices() };
+function markRefreshed() {
+  $("#refreshed").textContent = "обновено " + new Date().toLocaleTimeString("bg-BG", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+async function autoRefresh() {
+  if (!ME || document.hidden || $("#app").hidden || document.querySelector("dialog[open]")) return;
+  const a = document.activeElement;
+  if (a && a.matches("input:not([type=search]):not([type=date]), textarea")) return;
+  const tab = $(".tab.active")?.dataset.tab;
+  if (!LOADERS[tab]) return;
+  try { await LOADERS[tab](); markRefreshed(); } catch { /* без връзка – следващия път */ }
+}
+setInterval(autoRefresh, REFRESH_MS);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) autoRefresh(); });
+
 async function start() {
   showApp();
   await loadCompanies();
-  loadTx();
+  await loadTx();
+  markRefreshed();
 }
 
 (async () => {

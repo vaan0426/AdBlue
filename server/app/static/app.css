@@ -41,6 +41,7 @@ h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0; }
 .who { color: var(--muted); }
 main { padding: 16px; }
 .filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-bottom: 10px; }
+.refreshed { font-size: .85em; opacity: .7; margin-right: 8px; }
 .filters .searchbar { flex: 1 1 100%; font-size: 1.05rem; padding: 9px 12px; box-sizing: border-box; }
 .summary { color: var(--muted); margin: 6px 0 10px; }
 .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
