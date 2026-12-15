@@ -72,8 +72,8 @@ async function loadTx() {
   if (my !== txSeq) return;
   $("#tx-summary").textContent = `${d.total_count} зареждания · ${fmtL(d.total_liters)} L` + (d.rows.length < d.total_count ? ` (показани последните ${d.rows.length})` : "");
   $("#tx-body").replaceChildren(...(d.rows.length ? d.rows.map((r) => el("tr", {},
-    el("td", {}, fmtDT(r.started_at)), el("td", {}, r.site), el("td", { className: "num" }, fmtL(r.liters)),
-    el("td", { className: "mono" }, r.card_number), el("td", {}, r.registration), el("td", {}, r.company),
+    el("td", {}, fmtDT(r.started_at)), el("td", {}, r.registration), el("td", { className: "num" }, fmtL(r.liters)),
+    el("td", { className: "mono" }, r.card_number), el("td", {}, r.site), el("td", {}, r.company),
     el("td", {}, ...r.flags.map((f) => el("span", { className: "tag " + (FLAG_LABELS[f]?.[1] || "warn") }, FLAG_LABELS[f]?.[0] || f)),
       ...(r.liters === 0 ? [el("span", { className: "tag warn" }, "0 L")] : [])),
   )) : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма зареждания за избрания период."))]));
