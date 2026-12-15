@@ -41,6 +41,11 @@ class CardIn(BaseModel):
     company: str = Field("", max_length=200)
     active: bool = True
     note: str = Field("", max_length=500)
+    kind: str = Field("vehicle", pattern="^(vehicle|calibration)$")
+
+
+class ApiClientIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
 
 
 def iso(dt):
@@ -58,7 +63,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="AdBlue Централа – API", version=VERSION, docs_url="/api/docs", redoc_url=None,
                   openapi_url="/api/openapi.json",
                   description="Външно API (само четене). Удостоверяване: заглавие `X-API-Key: <ключ>`. "
-                              "Ключ се издава от администратора (`manage.py create-api-client`).")
+                              "Ключ се издава от администратора в уеб системата, раздел **API**.\n\n"
+                              "Зареждания за период и фирма: `GET /api/v1/transactions?date_from=2026-12-01"
+                              "&date_to=2026-12-31&company=Транспрес Грийн`. Филтри: `registration`, `card_number`. "
+                              "Страниране: ако `has_more` е true, повторете с `since_seq=<next_seq>`.")
     app.state.engine = engine
 
     def public_openapi():
@@ -184,7 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         last_fill = (select(db.transactions.c.card_number, func.max(db.transactions.c.started_at).label("last_fill"))
                      .group_by(db.transactions.c.card_number).subquery())
         stmt = (select(db.cards.c.card_number, db.cards.c.registration, db.companies.c.name.label("company"),
-                       db.cards.c.active, db.cards.c.note, db.cards.c.legacy_number,
+                       db.cards.c.active, db.cards.c.note, db.cards.c.kind, db.cards.c.legacy_number,
                        db.cards.c.updated_at, db.cards.c.updated_by, last_fill.c.last_fill)
                 .select_from(db.cards
                              .outerjoin(db.companies, db.cards.c.company_id == db.companies.c.id)
@@ -212,7 +220,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with engine.begin() as conn:
                 result = cardstore.upsert_card(
                     conn, card_number=body.card_number, registration=body.registration,
-                    company=body.company, active=body.active, note=body.note, actor=user["username"])
+                    company=body.company, active=body.active, note=body.note, kind=body.kind,
+                    actor=user["username"])
         except ValueError as e:
             raise HTTPException(422, str(e))
         return {"result": result, "card_number": normalize_card(body.card_number)}
@@ -330,7 +339,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def v1_transactions(since_seq: int = Query(0, ge=0, description="Върни записи с seq > since_seq. "
                                                "Подайте next_seq от предишния отговор."),
                         date_from: date | None = Query(None, description="По дата на зареждане (българско време)"),
-                        date_to: date | None = None, company: str = "", registration: str = "",
+                        date_to: date | None = Query(None, description="Включително (българско време)"),
+                        company: str = Query("", description="Точно име на фирмата, напр. „Транспрес Грийн“"),
+                        registration: str = Query("", description="Рег. номер на МПС, напр. CB1234AB"),
+                        card_number: str = Query("", description="Номер на карта (10 цифри, напр. 0001234567)"),
                         limit: int = Query(1000, ge=1, le=5000), client: dict = Depends(api_client)):
         """Препоръчителна интеграция: на всеки N минути викайте с последния `next_seq`.
         Получавате и закъснели зареждания (колонката е била без връзка), защото `seq` е по реда на получаване."""
@@ -349,6 +361,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stmt = stmt.where(t.c.company_name == company)
         if registration:
             stmt = stmt.where(t.c.registration == normalize_registration(registration))
+        if card_number:
+            try:
+                stmt = stmt.where(t.c.card_number == normalize_card(card_number))
+            except ValueError as e:
+                raise HTTPException(422, f"card_number: {e}")
         with engine.connect() as c:
             rows = c.execute(stmt.order_by(t.c.seq).limit(limit + 1)).all()
         has_more = len(rows) > limit
@@ -358,7 +375,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/v1/cards", tags=["Външно API"], summary="Карти с МПС и фирма")
     def v1_cards(active: bool | None = None, company: str = "", client: dict = Depends(api_client)):
         stmt = (select(db.cards.c.card_number, db.cards.c.registration, db.companies.c.name.label("company"),
-                       db.cards.c.active, db.cards.c.updated_at)
+                       db.cards.c.active, db.cards.c.kind, db.cards.c.updated_at)
                 .select_from(db.cards.outerjoin(db.companies, db.cards.c.company_id == db.companies.c.id)))
         if active is not None:
             stmt = stmt.where(db.cards.c.active.is_(active))
@@ -366,7 +383,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stmt = stmt.where(db.companies.c.name == company)
         with engine.connect() as c:
             return [{"card_number": r.card_number, "registration": r.registration, "company": r.company or "",
-                     "active": r.active, "updated_at": iso(r.updated_at)}
+                     "active": r.active, "kind": r.kind, "updated_at": iso(r.updated_at)}
                     for r in c.execute(stmt.order_by(db.cards.c.card_number))]
 
     @app.get("/api/v1/reports/{kind}", tags=["Външно API"],
@@ -374,6 +391,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def v1_report(kind: str, date_from: date | None = None, date_to: date | None = None, company: str = "",
                   client: dict = Depends(api_client)):
         return run_report(kind, date_from, date_to, company, "")
+
+    # ------------------------------------------------------------ API ключове (администратор)
+    @app.get("/api/admin/api-clients")
+    def list_api_clients(user: dict = Depends(admin_user)):
+        with engine.connect() as c:
+            return [{"id": r.id, "name": r.name, "active": r.active, "last_used_at": iso(r.last_used_at)}
+                    for r in c.execute(select(db.api_clients).order_by(db.api_clients.c.name))]
+
+    @app.post("/api/admin/api-clients")
+    def create_api_client(body: ApiClientIn, user: dict = Depends(admin_user)):
+        """Нов ключ. Стойността се връща САМО сега – в базата се пази само хеш."""
+        key = security.new_token()
+        name = body.name.strip()
+        base = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in name.lower()).strip("-")[:40] or "client"
+        with engine.begin() as c:
+            cid, n = base, 1
+            while c.execute(select(db.api_clients.c.id).where(db.api_clients.c.id == cid)).first():
+                n += 1
+                cid = f"{base}-{n}"
+            c.execute(insert(db.api_clients).values(id=cid, name=name, key_hash=security.token_hash(key), active=True))
+            cardstore.audit(c, user["username"], "api_client_created", {"id": cid, "name": name})
+        return {"id": cid, "name": name, "api_key": key}
+
+    @app.post("/api/admin/api-clients/{cid}/revoke")
+    def revoke_api_client(cid: str, user: dict = Depends(admin_user)):
+        with engine.begin() as c:
+            n = c.execute(update(db.api_clients).where(db.api_clients.c.id == cid).values(active=False)).rowcount
+            if not n:
+                raise HTTPException(404, "няма такъв ключ")
+            cardstore.audit(c, user["username"], "api_client_revoked", {"id": cid})
+        return {"id": cid, "active": False}
 
     # ------------------------------------------------------------ колонки
     @app.get("/api/admin/devices")

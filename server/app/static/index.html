@@ -26,6 +26,7 @@
       <button data-tab="reports" class="tab">Справки</button>
       <button data-tab="cards" class="tab">Карти</button>
       <button data-tab="devices" class="tab">Колонки</button>
+      <button data-tab="api" class="tab admin-only">API</button>
     </nav>
     <span class="who"><span id="who"></span> <button id="logout" class="link">Изход</button></span>
   </header>
@@ -85,6 +86,64 @@
         <tbody id="devices-body"></tbody>
       </table></div>
     </section>
+
+    <section id="tab-api" hidden>
+      <h2>API ключове</h2>
+      <p class="summary">Ключът дава достъп само за четене до зарежданията, картите и справките. Всяка външна система – собствен ключ.</p>
+      <form id="api-new" class="filters">
+        <label>За коя система <input name="name" required maxlength="200" placeholder="напр. ERP счетоводство"></label>
+        <button type="submit">+ Генерирай ключ</button>
+      </form>
+      <div id="api-key-box" class="keybox" hidden>
+        <strong>Новият ключ – копирайте го сега, после не може да се види отново:</strong>
+        <div class="keyrow"><code id="api-key-value" class="mono"></code> <button type="button" id="api-key-copy">Копирай</button></div>
+      </div>
+      <p id="api-error" class="error" role="alert"></p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Система</th><th>ID</th><th>Статус</th><th>Последно ползване</th><th></th></tr></thead>
+        <tbody id="api-body"></tbody>
+      </table></div>
+
+      <h2>Документация</h2>
+      <div class="doc">
+        <p>Адрес: <code class="mono" data-base></code> · заглавие на всяка заявка: <code class="mono">X-API-Key: &lt;ключ&gt;</code> ·
+          пълна интерактивна документация: <a id="api-docs-link" href="/api/docs" target="_blank" rel="noopener">/api/docs</a></p>
+
+        <h3>Зареждания – <code>GET /api/v1/transactions</code></h3>
+        <table class="params">
+          <thead><tr><th>Параметър</th><th>Значение</th><th>Пример</th></tr></thead>
+          <tbody>
+            <tr><td><code>date_from</code></td><td>от дата (включително, българско време)</td><td><code>2026-12-01</code></td></tr>
+            <tr><td><code>date_to</code></td><td>до дата (включително)</td><td><code>2026-12-31</code></td></tr>
+            <tr><td><code>company</code></td><td>точно име на фирмата</td><td><code>Транспрес Грийн</code></td></tr>
+            <tr><td><code>registration</code></td><td>рег. номер на МПС</td><td><code>CB1234AB</code></td></tr>
+            <tr><td><code>card_number</code></td><td>номер на карта (10 цифри)</td><td><code>0001234567</code></td></tr>
+            <tr><td><code>since_seq</code></td><td>само записи след този пореден номер (за страниране/нови)</td><td><code>0</code></td></tr>
+            <tr><td><code>limit</code></td><td>записи на страница, до 5000 (по подразбиране 1000)</td><td><code>1000</code></td></tr>
+          </tbody>
+        </table>
+        <p>Отговор: <code>{"items": [...], "next_seq": 12345, "has_more": false}</code>. Ако <code>has_more</code> е
+          <code>true</code>, повторете същата заявка с <code>since_seq=&lt;next_seq&gt;</code>, докато стане <code>false</code>.</p>
+        <p>Всеки запис: <code>seq, id, started_at, ended_at, site, device_id, card_number, registration, company, liters,
+          pulses, stop_reason, flags, status</code>. Часовете са в UTC (ISO 8601). <code>status</code>: <code>completed</code> –
+          зареждане, <code>legacy</code> – от старата система, <code>calibration</code> – калибрация (не е разход).</p>
+
+        <h4>Примери</h4>
+        <p>За период и фирма:</p>
+        <pre class="mono" data-example="transactions?date_from=2026-12-01&amp;date_to=2026-12-31&amp;company=Транспрес Грийн"></pre>
+        <p>За една машина / една карта:</p>
+        <pre class="mono" data-example="transactions?date_from=2026-12-01&amp;date_to=2026-12-31&amp;registration=CB1234AB"></pre>
+        <pre class="mono" data-example="transactions?card_number=0001234567"></pre>
+        <p>Непрекъснато теглене на новите зареждания (на всеки 10–15 мин): пазете последния <code>next_seq</code> и питайте</p>
+        <pre class="mono" data-example="transactions?since_seq=12345"></pre>
+
+        <h3>Други</h3>
+        <p><code>GET /api/v1/cards?active=true&amp;company=…</code> – карти с МПС и фирма ·
+          <code>GET /api/v1/reports/by-vehicle?date_from=…&amp;date_to=…&amp;company=…</code> – справка
+          (<code>by-vehicle</code>, <code>by-company</code>, <code>by-day</code>, <code>anomalies</code>).</p>
+        <p>Грешки: <code>401</code> – липсващ/невалиден/спрян ключ · <code>422</code> – грешен параметър.</p>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -95,8 +154,12 @@
     <label>Рег. номер на МПС <input name="registration" required placeholder="CB1234AB"></label>
     <label>Фирма <input name="company" list="company-list"></label>
     <datalist id="company-list"></datalist>
+    <label>Вид <select name="kind">
+      <option value="vehicle">МПС – зареждане</option>
+      <option value="calibration">Калибровъчна – пуска калибрация на колонката</option>
+    </select></label>
     <label class="check"><input type="checkbox" name="active" checked> Активна</label>
-    <label>Бележка <input name="note" maxlength="500"></label>
+    <label><span id="note-label">Бележка</span> <input name="note" maxlength="500"></label>
     <p id="card-error" class="error" role="alert"></p>
     <div class="actions">
       <button type="button" id="card-cancel" class="secondary">Отказ</button>

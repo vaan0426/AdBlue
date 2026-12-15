@@ -137,3 +137,34 @@ def test_stop_button_from_display(env):
     st.on_card(CARD)
     st.on_button("stop")
     assert hal.pump_on is False and st.s.stop_reason == "stop_button"
+
+
+def test_calibration_card_from_central(env):
+    """Карта, отбелязана като „калибровъчна“ в уеб системата, идва със синхронизацията и пуска калибрация."""
+    cfg, store, hal, clock, make = env
+    store.apply_cards({"rev": 2, "full": False, "remove": [], "upsert": [
+        {"card": "0001000077", "registration": "KALIBROVKA", "company": "", "kind": "calibration", "name": "Петър"}]})
+    st = make()
+    st.on_card("0001000077")
+    assert hal.pump_on and st.s.calibration and st.s.company == "Петър"
+    st.hal.inject(1880)
+    run(st, clock, 0.1)
+    run(st, clock, cfg.dispense.flow_end_s + cfg.dispense.settle_s + 1)
+    assert st.state == State.CAL_ADJUST
+    st.on_button("plus"); st.on_button("ok")
+    assert store.get("calibration_history")[-1]["by"] == "Петър"
+    # ако в централата я върнат на „МПС“, отново е обикновена карта
+    store.apply_cards({"rev": 3, "full": False, "remove": [], "upsert": [
+        {"card": "0001000077", "registration": "CB0000AA", "company": "ТГ"}]})
+    assert store.find_card("0001000077")["kind"] == "vehicle"
+
+
+def test_old_database_gets_kind_column(tmp_path):
+    import sqlite3
+    p = tmp_path / "old.db"
+    c = sqlite3.connect(p)
+    c.execute("CREATE TABLE cards (card TEXT PRIMARY KEY, registration TEXT NOT NULL, company TEXT NOT NULL DEFAULT '')")
+    c.execute("INSERT INTO cards VALUES ('0001193046','CB2652CO','ТГ')"); c.commit(); c.close()
+    s = Store(str(p))
+    assert s.find_card("0001193046") == {"card": "0001193046", "registration": "CB2652CO", "company": "ТГ",
+                                         "kind": "vehicle", "name": ""}

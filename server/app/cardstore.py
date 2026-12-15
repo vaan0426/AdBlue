@@ -43,17 +43,24 @@ def next_rev(conn: Connection) -> int:
 
 
 def upsert_card(conn: Connection, *, card_number: str, registration: str, company: str,
-                active: bool, note: str = "", actor: str, legacy_number: str | None = None) -> str:
-    """Създава/обновява карта. Връща 'created' | 'updated' | 'unchanged'."""
+                active: bool, note: str = "", actor: str, legacy_number: str | None = None,
+                kind: str | None = None) -> str:
+    """Създава/обновява карта. Връща 'created' | 'updated' | 'unchanged'.
+    kind=None запазва досегашния вид (вносът от стария портал не превръща калибровъчна карта в МПС)."""
     card = normalize_card(card_number)
     reg = normalize_registration(registration)
     if not reg:
         raise ValueError("липсва регистрационен номер")
+    if kind is not None and kind not in db.CARD_KINDS:
+        raise ValueError(f"невалиден вид карта: {kind}")
     company_id = get_or_create(conn, db.companies, company)
     note = (note or "").strip()
 
     old = conn.execute(select(db.cards).where(db.cards.c.card_number == card)).mappings().first()
-    new_vals = {"registration": reg, "company_id": company_id, "active": bool(active), "note": note}
+    kind = kind or (old["kind"] if old is not None else "vehicle")
+    if kind == "calibration" and not note:
+        raise ValueError("за калибровъчна карта попълнете в „Бележка“ името на човека, който калибрира")
+    new_vals = {"registration": reg, "company_id": company_id, "active": bool(active), "note": note, "kind": kind}
     if old is not None:
         if legacy_number is None:
             legacy_number = old["legacy_number"]
@@ -82,7 +89,7 @@ def cards_delta(conn: Connection, since_rev: int) -> dict:
     rev = current_rev(conn)
     full = since_rev <= 0 or since_rev > rev  # 0 = първи старт; > rev = сървърът е възстановяван
     q = (select(db.cards.c.card_number, db.cards.c.registration, db.cards.c.active,
-                db.companies.c.name.label("company"))
+                db.cards.c.kind, db.cards.c.note, db.companies.c.name.label("company"))
          .select_from(db.cards.outerjoin(db.companies, db.cards.c.company_id == db.companies.c.id)))
     if full:
         q = q.where(db.cards.c.active.is_(True))
@@ -91,7 +98,10 @@ def cards_delta(conn: Connection, since_rev: int) -> dict:
     upsert, remove = [], []
     for r in conn.execute(q.order_by(db.cards.c.card_number)):
         if r.active:
-            upsert.append({"card": r.card_number, "registration": r.registration, "company": r.company or ""})
+            item = {"card": r.card_number, "registration": r.registration, "company": r.company or ""}
+            if r.kind == "calibration":
+                item.update(kind="calibration", name=r.note or r.registration)
+            upsert.append(item)
         else:
             remove.append(r.card_number)
     return {"rev": rev, "full": full, "upsert": upsert, "remove": remove}

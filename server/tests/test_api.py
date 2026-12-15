@@ -225,3 +225,76 @@ def test_openapi_hides_admin(client):
 def test_health_and_ui(client):
     assert client.get("/healthz").json()["ok"] is True
     assert "AdBlue" in client.get("/").text
+
+
+# ------------------------------------------------------------------ калибровъчни карти, API ключове
+def test_calibration_card_kind_goes_to_device(client, device):
+    login(client)
+    r = client.put("/api/admin/cards", json={"card_number": "0001000077", "registration": "KALIBROVKA",
+                                             "company": "", "active": True, "kind": "calibration", "note": ""})
+    assert r.status_code == 422                                   # трябва име в бележката
+    r = client.put("/api/admin/cards", json={"card_number": "0001000077", "registration": "KALIBROVKA",
+                                             "company": "", "active": True, "kind": "calibration", "note": "Петър"})
+    assert r.status_code == 200, r.text
+    up = {c["card"]: c for c in device(cards_rev=0).json()["cards"]["upsert"]}
+    assert up["0001000077"]["kind"] == "calibration" and up["0001000077"]["name"] == "Петър"
+    assert [c for c in client.get("/api/admin/cards").json() if c["card_number"] == "0001000077"][0]["kind"] == "calibration"
+    assert client.put("/api/admin/cards", json={"card_number": "0001000077", "registration": "X1",
+                                                "kind": "boss"}).status_code == 422
+
+
+def test_import_without_kind_keeps_calibration(app):
+    from app import cardstore
+    with app.state.engine.begin() as c:
+        cardstore.upsert_card(c, card_number="0001000077", registration="KALIBROVKA", company="", active=True,
+                              note="Петър", actor="t", kind="calibration")
+        cardstore.upsert_card(c, card_number="0001000077", registration="KALIBROVKA", company="", active=True,
+                              note="Петър", actor="import")   # вносът не подава kind
+        assert c.execute(db.cards.select()).mappings().first()["kind"] == "calibration"
+
+
+def test_api_clients_create_use_revoke(client):
+    login(client)
+    r = client.post("/api/admin/api-clients", json={"name": "ERP счетоводство"})
+    assert r.status_code == 200
+    key, cid = r.json()["api_key"], r.json()["id"]
+    assert len(key) >= 32 and cid
+    assert key not in client.get("/api/admin/api-clients").text          # ключът не се показва повторно
+    assert client.get("/api/v1/cards", headers={"X-API-Key": key}).status_code == 200
+    assert client.post(f"/api/admin/api-clients/{cid}/revoke").status_code == 200
+    assert client.get("/api/v1/cards", headers={"X-API-Key": key}).status_code == 401
+    assert client.post("/api/admin/api-clients/nope/revoke").status_code == 404
+
+
+def test_api_clients_admin_only(client):
+    login(client, "viewer", "viewer-pass-123")
+    assert client.get("/api/admin/api-clients").status_code == 403
+    assert client.post("/api/admin/api-clients", json={"name": "x"}).status_code == 403
+
+
+def test_v1_transactions_by_card_number(client, device, app):
+    login(client)
+    add_card(client, "0001193046", "CB2652CO")
+    add_card(client, "0001000002", "CB0239OM")
+    device(cards_rev=0, transactions=[tx("0001193046", 10), tx("0001000002", 20)])
+    old = datetime.now(timezone.utc) - timedelta(minutes=5)
+    with app.state.engine.begin() as c:
+        c.execute(update(db.transactions).values(received_at=old))
+    h = {"X-API-Key": API_KEY}
+    items = client.get("/api/v1/transactions?card_number=1000002", headers=h).json()["items"]
+    assert [i["liters"] for i in items] == [20.0]
+    assert client.get("/api/v1/transactions?card_number=ХАХА", headers=h).status_code == 422
+
+
+def test_existing_database_gets_kind_column(tmp_path):
+    import sqlite3
+    from app.config import Settings
+    from app.main import create_app
+    p = tmp_path / "old.db"
+    c = sqlite3.connect(p)
+    c.execute("CREATE TABLE cards (card_number VARCHAR(10) PRIMARY KEY, registration VARCHAR(20) NOT NULL, "
+              "company_id INTEGER, active BOOLEAN NOT NULL, note TEXT NOT NULL, legacy_number VARCHAR(40), "
+              "rev BIGINT NOT NULL, updated_at DATETIME NOT NULL, updated_by VARCHAR(100) NOT NULL)")
+    c.commit(); c.close()
+    create_app(Settings(database_url=f"sqlite:///{p}", cookie_secure=False))
+    assert "kind" in {r[1] for r in sqlite3.connect(p).execute("PRAGMA table_info(cards)")}

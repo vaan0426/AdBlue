@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, MetaData,
-    String, Table, Text, create_engine, insert, select,
+    String, Table, Text, create_engine, insert, inspect, select, text,
 )
 from sqlalchemy.engine import Engine
 
@@ -27,6 +27,8 @@ cards = Table(
     Column("company_id", Integer, ForeignKey("companies.id"), nullable=True),
     Column("active", Boolean, nullable=False, default=True),
     Column("note", Text, nullable=False, default=""),
+    # vehicle = зареждане на МПС; calibration = пуска режим КАЛИБРАЦИЯ на колонката (името е в note)
+    Column("kind", String(20), nullable=False, default="vehicle", server_default="vehicle"),
     Column("legacy_number", String(40), nullable=True),
     # Глобален пореден номер на промяната – за делта синхронизация към колонките.
     Column("rev", BigInteger, nullable=False, index=True),
@@ -131,8 +133,20 @@ def make_engine(url: str) -> Engine:
     return create_engine(url, **kwargs)
 
 
+CARD_KINDS = ("vehicle", "calibration")
+
+
+def _migrate(engine: Engine) -> None:
+    """Добавя нови колони към съществуващи таблици (create_all не го прави)."""
+    cols = {c["name"] for c in inspect(engine).get_columns("cards")}
+    if "kind" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE cards ADD COLUMN kind VARCHAR(20) NOT NULL DEFAULT 'vehicle'"))
+
+
 def init_db(engine: Engine) -> None:
     metadata.create_all(engine)
+    _migrate(engine)
     with engine.begin() as conn:
         if conn.execute(select(meta.c.key).where(meta.c.key == "card_rev")).first() is None:
             conn.execute(insert(meta).values(key="card_rev", value=0))

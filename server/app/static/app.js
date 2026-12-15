@@ -48,8 +48,8 @@ $("#logout").addEventListener("click", async () => { await api("/api/admin/logou
 
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
   $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
-  for (const t of ["tx", "reports", "cards", "devices"]) $(`#tab-${t}`).hidden = t !== b.dataset.tab;
-  ({ tx: loadTx, reports: loadReport, cards: loadCards, devices: loadDevices })[b.dataset.tab]();
+  for (const t of ["tx", "reports", "cards", "devices", "api"]) $(`#tab-${t}`).hidden = t !== b.dataset.tab;
+  ({ tx: loadTx, reports: loadReport, cards: loadCards, devices: loadDevices, api: loadApi })[b.dataset.tab]();
 }));
 
 async function loadCompanies() {
@@ -104,7 +104,8 @@ async function loadCards() {
   $("#cards-summary").textContent = `${rows.length} карти · активни ${rows.filter((r) => r.active).length}`;
   $("#cards-body").replaceChildren(...(rows.length ? rows.map((r) => el("tr", {},
     el("td", { className: "mono" }, r.card_number), el("td", {}, r.registration), el("td", {}, r.company || "—"),
-    el("td", {}, el("span", { className: "tag " + (r.active ? "ok" : "bad") }, r.active ? "активна" : "спряна")),
+    el("td", {}, el("span", { className: "tag " + (r.active ? "ok" : "bad") }, r.active ? "активна" : "спряна"),
+      ...(r.kind === "calibration" ? [el("span", { className: "tag warn" }, "калибровъчна")] : [])),
     el("td", {}, fmtDT(r.last_fill)), el("td", {}, r.note || ""),
     el("td", {}, ME.role === "admin" ? el("button", { className: "link", onclick: () => openCard(r) }, "Промени") : ""),
   )) : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма карти."))]));
@@ -118,8 +119,16 @@ function openCard(r) {
   f.card_number.value = r?.card_number || ""; f.card_number.readOnly = !!r;
   f.registration.value = r?.registration || ""; f.company.value = r?.company || "";
   f.active.checked = r ? r.active : true; f.note.value = r?.note || "";
+  f.kind.value = r?.kind || "vehicle"; kindChanged();
   $("#card-dialog").showModal();
 }
+function kindChanged() {
+  const f = $("#card-form"), cal = f.kind.value === "calibration";
+  $("#note-label").textContent = cal ? "Кой калибрира (излиза в историята)" : "Бележка";
+  f.note.required = cal;
+  if (cal && !f.registration.value) f.registration.value = "KALIBROVKA";
+}
+$("#card-form").kind.addEventListener("change", kindChanged);
 $("#card-new").addEventListener("click", () => openCard(null));
 $("#card-cancel").addEventListener("click", () => $("#card-dialog").close());
 $("#card-form").addEventListener("submit", async (ev) => {
@@ -128,7 +137,7 @@ $("#card-form").addEventListener("submit", async (ev) => {
   try {
     await api("/api/admin/cards", { method: "PUT", body: JSON.stringify({
       card_number: f.card_number.value, registration: f.registration.value, company: f.company.value,
-      active: f.active.checked, note: f.note.value }) });
+      active: f.active.checked, note: f.note.value, kind: f.kind.value }) });
     $("#card-dialog").close(); await loadCompanies(); loadCards();
   } catch (e) { $("#card-error").textContent = e.message; }
 });
@@ -144,6 +153,40 @@ async function loadDevices() {
       el("td", {}, r.sw_version || "—"), el("td", {}, el("span", { className: "tag " + online[1] }, online[0])));
   }) : [el("tr", {}, el("td", { colSpan: 6, className: "empty" }, "Няма регистрирани колонки."))]));
 }
+
+// ---------------------------------------------------------------- API ключове
+async function loadApi() {
+  const base = location.origin;
+  $$("[data-base]").forEach((e) => (e.textContent = base + "/api/v1"));
+  $$("[data-example]").forEach((e) => (e.textContent =
+    `curl -H "X-API-Key: ВАШИЯТ_КЛЮЧ" \\\n  "${base}/api/v1/${e.dataset.example}"`));
+  const rows = await api("/api/admin/api-clients");
+  $("#api-body").replaceChildren(...(rows.length ? rows.map((r) => el("tr", {},
+    el("td", {}, r.name), el("td", { className: "mono" }, r.id),
+    el("td", {}, el("span", { className: "tag " + (r.active ? "ok" : "bad") }, r.active ? "активен" : "спрян")),
+    el("td", {}, fmtDT(r.last_used_at)),
+    el("td", {}, r.active ? el("button", { className: "link", onclick: () => revokeApi(r) }, "Спри") : ""),
+  )) : [el("tr", {}, el("td", { colSpan: 5, className: "empty" }, "Няма издадени ключове."))]));
+}
+async function revokeApi(r) {
+  if (!confirm(`Да спра ли ключа за „${r.name}“? Системата, която го ползва, губи достъп веднага.`)) return;
+  try { await api(`/api/admin/api-clients/${encodeURIComponent(r.id)}/revoke`, { method: "POST" }); loadApi(); }
+  catch (e) { $("#api-error").textContent = e.message; }
+}
+$("#api-new").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("#api-error").textContent = "";
+  try {
+    const r = await api("/api/admin/api-clients", { method: "POST", body: JSON.stringify({ name: ev.target.elements.name.value }) });
+    $("#api-key-value").textContent = r.api_key; $("#api-key-box").hidden = false;
+    ev.target.reset(); loadApi();
+  } catch (e) { $("#api-error").textContent = e.message; }
+});
+$("#api-key-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("#api-key-value").textContent); $("#api-key-copy").textContent = "Копирано ✓"; }
+  catch { getSelection().selectAllChildren($("#api-key-value")); }
+  setTimeout(() => ($("#api-key-copy").textContent = "Копирай"), 2000);
+});
 
 async function start() {
   showApp();

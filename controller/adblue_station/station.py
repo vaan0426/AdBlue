@@ -214,9 +214,12 @@ class Station:
             return
         if self.state in (State.STOPPING, State.CAL_ADJUST):
             return
-        calibration = card in self.cal_cards
-        info = ({"registration": "CALIBRATION", "company": self.cal_cards[card]} if calibration
-                else self.store.find_card(card))
+        info = self.store.find_card(card)
+        # калибровъчна: от настройките на колонката или отбелязана в централата (вид „калибровъчна“)
+        calibration = card in self.cal_cards or bool(info and info.get("kind") == "calibration")
+        if calibration:
+            name = self.cal_cards.get(card) or (info or {}).get("name") or (info or {}).get("registration") or "Калибровка"
+            info = {"registration": "CALIBRATION", "company": name}
         if info is None:
             self._reject(card, "unknown_or_blocked")
             self._message("Непозната карта", card, code="unknown_card")

@@ -22,6 +22,10 @@ class Store:
         self.path = path
         self._local = threading.local()
         self._c().executescript(SCHEMA)
+        cols = {r[1] for r in self._c().execute("PRAGMA table_info(cards)")}
+        if "kind" not in cols:  # от 15.12.2026: калибровъчни карти от централата
+            self._c().execute("ALTER TABLE cards ADD COLUMN kind TEXT NOT NULL DEFAULT 'vehicle'")
+            self._c().execute("ALTER TABLE cards ADD COLUMN name TEXT NOT NULL DEFAULT ''")
 
     def _c(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -56,7 +60,8 @@ class Store:
 
     # -------------------------------------------------- карти
     def find_card(self, card: str) -> dict | None:
-        r = self._c().execute("SELECT card, registration, company FROM cards WHERE card=?", (card,)).fetchone()
+        r = self._c().execute("SELECT card, registration, company, kind, name FROM cards WHERE card=?",
+                              (card,)).fetchone()
         return dict(r) if r else None
 
     def card_count(self) -> int:
@@ -67,9 +72,11 @@ class Store:
             if delta.get("full"):
                 c.execute("DELETE FROM cards")
             c.executemany(
-                "INSERT INTO cards(card,registration,company) VALUES(?,?,?) "
-                "ON CONFLICT(card) DO UPDATE SET registration=excluded.registration, company=excluded.company",
-                [(x["card"], x["registration"], x.get("company", "")) for x in delta.get("upsert", [])])
+                "INSERT INTO cards(card,registration,company,kind,name) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(card) DO UPDATE SET registration=excluded.registration, company=excluded.company, "
+                "kind=excluded.kind, name=excluded.name",
+                [(x["card"], x["registration"], x.get("company", ""), x.get("kind") or "vehicle", x.get("name", ""))
+                 for x in delta.get("upsert", [])])
             c.executemany("DELETE FROM cards WHERE card=?", [(n,) for n in delta.get("remove", [])])
             self.put("cards_rev", int(delta["rev"]), c)
         self._tx(run)
