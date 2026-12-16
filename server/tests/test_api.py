@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -519,3 +520,10 @@ def test_wifi_commands_admin_only(client):
     assert client.get("/api/admin/devices/boz-1/network").status_code == 401
     login(client, "viewer", "viewer-pass-123")
     assert client.post("/api/admin/devices/boz-1/network/scan").status_code == 403
+
+def test_page_asks_for_current_script(client):
+    r = client.get("/")
+    assert r.headers["cache-control"] == "no-cache" and "text/html" in r.headers["content-type"]
+    for name in ("app.js", "app.css"):
+        url = re.search(rf'"(/static/{re.escape(name)}\?v=[0-9a-f]{{12}})"', r.text).group(1)
+        assert client.get(url).status_code == 200

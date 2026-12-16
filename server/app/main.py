@@ -1,5 +1,6 @@
 """AdBlue централна система – HTTP API + уеб интерфейс."""
 import csv
+import hashlib
 import io
 import json
 import time
@@ -9,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, or_, select, text, update
@@ -711,9 +712,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             c.execute(text("SELECT 1"))
         return {"ok": True, "version": VERSION}
 
+    # app.js/app.css се искат с отпечатък на съдържанието – след обновяване браузърът винаги взима новите
+    index_html = (STATIC_DIR / "index.html").read_text("utf-8")
+    for name in ("app.js", "app.css"):
+        digest = hashlib.sha256((STATIC_DIR / name).read_bytes()).hexdigest()[:12]
+        index_html = index_html.replace(f'"/static/{name}"', f'"/static/{name}?v={digest}"')
+
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(STATIC_DIR / "index.html")
+        return HTMLResponse(index_html, headers={"Cache-Control": "no-cache"})
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
