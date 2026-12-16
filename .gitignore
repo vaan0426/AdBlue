@@ -24,3 +24,10 @@ ZA_*.txt
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# Kinco DTools: генерирано при Compile (и вградени шрифтове)
+display/dtools_*/tar/
+display/dtools_*/temp/
+*.pkgx
+*.ttf
+*.bak
