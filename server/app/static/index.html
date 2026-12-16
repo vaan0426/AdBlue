@@ -85,6 +85,17 @@
     </section>
 
     <section id="tab-devices" hidden>
+      <div class="filters">
+        <input type="search" id="dev-search" class="searchbar" placeholder="🔍 Търсене: обект, колонка…" autocomplete="off">
+        <label class="check"><input type="checkbox" id="dev-only"> само с нещо за внимание</label>
+        <button type="button" id="dev-all" class="link">Разгъни всички</button>
+        <button type="button" id="dev-none" class="link">Събери всички</button>
+      </div>
+      <p id="dev-summary" class="summary"></p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Обект</th><th>Колонка</th><th>Състояние</th><th>За внимание</th><th>Интернет</th><th>Последна връзка</th></tr></thead>
+        <tbody id="devices-body"></tbody>
+      </table></div>
       <form id="sync-form" class="filters">
         <label>Колонките се обаждат на всеки <select name="seconds" id="sync-seconds"></select></label>
         <button type="submit" class="admin-only">Запиши</button>
@@ -92,10 +103,7 @@
       </form>
       <p class="summary">По-често = новите карти и зарежданията се виждат по-бързо, но повече трафик по SIM картата.
         Новата стойност важи от следващото обаждане на колонката.</p>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Колонка</th><th>Обект</th><th>Последна връзка</th><th>Карти</th><th>Версия</th><th>Състояние</th><th>Отдалечен достъп</th></tr></thead>
-        <tbody id="devices-body"></tbody>
-      </table></div>
+      <div id="dev-park" hidden>
       <div id="net-box" hidden>
         <h3 id="net-title">Мрежи</h3>
         <div id="net-state" class="card-flat"></div>
@@ -118,6 +126,7 @@
           <thead><tr><th>Кога</th><th>Кой</th><th>Събитие</th><th>Подробности</th></tr></thead>
           <tbody id="remote-log-body"></tbody>
         </table></div>
+      </div>
       </div>
     </section>
 

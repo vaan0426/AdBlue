@@ -187,7 +187,7 @@ $("#sync-form").addEventListener("submit", async (ev) => {
   } catch (e) { $("#sync-msg").textContent = e.message; }
 });
 
-function remoteCell(r) {
+function remoteLine(r) {
   const st = r.remote || {}, admin = ME.role === "admin", parts = [];
   if (st.active) parts.push(el("span", { className: "tag bad" }, `ОТВОРЕН до ${fmtTime(st.until || r.remote_until)}` + (st.ssh_sessions ? ` · ${st.ssh_sessions} вход` : "")));
   else if (r.remote_until) parts.push(el("span", { className: "tag warn" }, `разрешен до ${fmtTime(r.remote_until)} – чака колонката`));
@@ -198,7 +198,7 @@ function remoteCell(r) {
     else parts.push(el("button", { className: "link", onclick: () => openRemote(r) }, "Отвори"));
     parts.push(el("button", { className: "link", onclick: () => loadRemoteLog(r) }, "Дневник"));
   }
-  return el("td", {}, ...parts);
+  return el("div", { className: "io-line" }, el("b", {}, "Отдалечен достъп"), ...parts);
 }
 
 const fmtWhen = (iso) => iso ? new Date(iso).toLocaleString("bg-BG", { timeZone: "Europe/Sofia", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "няма данни";
@@ -236,6 +236,7 @@ async function loadNet() {
   if (!r) return;
   const d = await api(`/api/admin/devices/${encodeURIComponent(id)}/network`);
   if (NET_DEVICE !== id) return;
+  placeDeviceBoxes();
   const n = r.status.net || {}, m = n.modem || {}, w = n.wifi || {}, st = modemState(m), saved = n.saved || [];
   $("#net-title").textContent = `Мрежи – ${r.name}`;
   const line = (name, t, cls, text) => el("div", { className: "io-line" }, el("b", {}, name), el("span", { className: "tag " + cls }, t), el("span", {}, text));
@@ -289,39 +290,106 @@ function forgetWifi(ssid) {
   if (confirm(`Да махна ли запазената мрежа „${ssid}“ от контролера?`)) netCommand("forget", { ssid }).catch((e) => { $("#net-msg").textContent = e.message; });
 }
 
-/* Импулси, релета и захранване – каквото е било при последното обаждане на колонката */
-function ioRow(r, online) {
-  const io = r.status.io, p = r.status.power || {};
+/* Колонки: всяка е един ред; при натискане се разгъва всичко за нея, при второ – се събира */
+const OPEN_DEVICES = new Set();
+const isOnline = (r) => !!r.last_seen_at && (Date.now() - new Date(r.last_seen_at)) / 1000 < Math.max(120, 3 * (r.sync_interval_s || 60));
+const relayFault = (io) => (io.relays || []).some((x) => x !== io.pump_expected);
+
+/* Какво изисква внимание – вижда се и когато редът е събран: [текст, вид] */
+function deviceIssues(r) {
+  const s = r.status, io = s.io || {}, p = s.power || {}, n = s.net || {}, out = [];
+  if (r.remote?.active) out.push(["отдалечен достъп: отворен", "warn"]);
+  if (!isOnline(r)) return [["няма връзка", "bad"], ...out];  // останалото е старо
+  if (io.relays && relayFault(io)) out.push(["релета", "bad"]);
+  if (io.no_flow_streak >= 3) out.push(["разходомер", "bad"]);
+  if (s.uncommanded_pulses) out.push(["поток без карта", "warn"]);
+  if (p.low_now) out.push(["ниско напрежение", "bad"]); else if (p.low_seen) out.push(["имало е спад на напрежението", "warn"]);
+  if (n.available && n.modem) { const m = modemState(n.modem); if (m[1] !== "ok") out.push([`4G: ${m[0]}`, "warn"]); }
+  if (s.pump_rest_s > 0) out.push([`помпата почива (${Math.ceil(s.pump_rest_s / 60)} мин)`, "warn"]);
+  if (!r.cards_up_to_date) out.push(["картите чакат обновяване", "warn"]);
+  return out;
+}
+
+function deviceDetails(r) {
+  const online = isOnline(r), io = r.status.io, p = r.status.power || {};
   const tag = (text, cls) => el("span", { className: "tag " + (online ? cls : "") }, text);
   const line = (name, t, text) => el("div", { className: "io-line" }, el("b", {}, name), t, el("span", {}, text));
-  const td = el("td", { colSpan: 7, className: "io-cell" });
-  if (!io) { td.append("Няма данни за импулси и релета – колонката още не ги е изпратила."); return el("tr", { className: "io-row" }, td); }
-  const unc = r.status.uncommanded_pulses || 0;
-  td.append(line("Импулси", io.no_flow_streak >= 3 ? tag("вероятно не отчита", "bad") : !io.pulse_at ? tag("още няма импулс", "") : unc ? tag("има поток без карта", "warn") : tag("нормално", "ok"),
-    `последен: ${fmtWhen(io.pulse_at)} · от ${fmtWhen(io.since)}: ${io.pulses}${unc ? `, без карта: ${unc}` : ""}` +
-    (io.flow_open === undefined ? "" : ` · вход: ${io.flow_open ? "отворен (покой)" : "затворен"}`)));
-  const rel = io.relays || [], on = rel.some(Boolean), wrong = rel.some((x) => x !== io.pump_expected);
-  td.append(line("Релета на помпата", !rel.length ? tag("не се четат", "bad") : wrong ? tag("не съвпадат с командата", "bad") : on ? tag("включени", "warn") : tag("изключени", "ok"),
-    rel.map((x, i) => `${["Реле 1 (фаза)", "Реле 2 (нула)"][i] || `Реле ${i + 1}`}: ${x ? "ВКЛ" : "ИЗКЛ"}`).concat(
-      `последно включени: ${fmtWhen(io.pump_on_at)}`, `изключени: ${fmtWhen(io.pump_off_at)}`).join(" · ")));
-  td.append(line("Захранване", p.low_now === undefined ? tag("няма данни", "") : p.low_now ? tag("ниско напрежение", "bad") : p.low_seen ? tag("имало е спад", "warn") : tag("нормално", "ok"),
-    [p.uptime_s === undefined ? "" : `контролерът работи от ${fmtSpan(p.uptime_s)}`,
-      p.last_loss ? `последен спрян ток: ${fmtWhen(p.last_loss)}` : "няма записано спиране на тока"].filter(Boolean).join(" · ")));
-  td.append(netLine(r, tag, line));
-  td.append(el("div", { className: "summary" }, `${online ? "Състояние към" : "Няма връзка. Последно известно към"} ${fmtWhen(r.last_seen_at)}`));
-  return el("tr", { className: "io-row" }, td);
+  const td = el("td", { colSpan: 6, className: "io-cell" });
+  if (!io) td.append(line("Импулси и релета", tag("няма данни", ""), "колонката още не ги е изпратила"));
+  else {
+    const unc = r.status.uncommanded_pulses || 0;
+    td.append(line("Импулси", io.no_flow_streak >= 3 ? tag("вероятно не отчита", "bad") : !io.pulse_at ? tag("още няма импулс", "") : unc ? tag("има поток без карта", "warn") : tag("нормално", "ok"),
+      `последен: ${fmtWhen(io.pulse_at)} · от ${fmtWhen(io.since)}: ${io.pulses}${unc ? `, без карта: ${unc}` : ""}` +
+      (io.flow_open === undefined ? "" : ` · вход: ${io.flow_open ? "отворен (покой)" : "затворен"}`)));
+    const rel = io.relays || [];
+    td.append(line("Релета на помпата", !rel.length ? tag("не се четат", "bad") : relayFault(io) ? tag("не съвпадат с командата", "bad") : rel.some(Boolean) ? tag("включени", "warn") : tag("изключени", "ok"),
+      rel.map((x, i) => `${["Реле 1 (фаза)", "Реле 2 (нула)"][i] || `Реле ${i + 1}`}: ${x ? "ВКЛ" : "ИЗКЛ"}`).concat(
+        `последно включени: ${fmtWhen(io.pump_on_at)}`, `изключени: ${fmtWhen(io.pump_off_at)}`).join(" · ")));
+    td.append(line("Захранване", p.low_now === undefined ? tag("няма данни", "") : p.low_now ? tag("ниско напрежение", "bad") : p.low_seen ? tag("имало е спад", "warn") : tag("нормално", "ok"),
+      [p.uptime_s === undefined ? "" : `контролерът работи от ${fmtSpan(p.uptime_s)}`,
+        p.last_loss ? `последен спрян ток: ${fmtWhen(p.last_loss)}` : "няма записано спиране на тока"].filter(Boolean).join(" · ")));
+  }
+  td.append(netLine(r, tag, line),
+    line("Карти", tag(r.cards_up_to_date ? "актуални" : "чака синхронизация", r.cards_up_to_date ? "ok" : "warn"), r.status.cards === undefined ? "" : `${r.status.cards} карти в колонката`),
+    remoteLine(r),
+    el("div", { className: "summary" }, `${online ? "Състояние към" : "Няма връзка. Последно известно към"} ${fmtWhen(r.last_seen_at)} · версия ${r.sw_version || "—"}`));
+  return el("tr", { className: "io-row", id: `dev-${r.id}` }, td);
 }
+
+function deviceRow(r) {
+  const open = OPEN_DEVICES.has(r.id), issues = deviceIssues(r), n = r.status.net || {}, online = isOnline(r);
+  const btn = el("button", { type: "button", className: "dev-toggle", title: open ? "Скрий подробностите" : "Покажи подробностите" },
+    el("span", { className: "arrow" }, open ? "▾" : "▸"), r.site);
+  btn.setAttribute("aria-expanded", open);
+  return el("tr", { className: "dev-row" + (open ? " open" : ""), onclick: () => toggleDevice(r.id) },
+    el("td", {}, btn), el("td", {}, r.name),
+    el("td", {}, el("span", { className: "tag " + (online ? "ok" : "bad") }, online ? "на линия" : "няма връзка")),
+    el("td", {}, ...(issues.length ? issues.filter((x) => x[0] !== "няма връзка").map((x) => el("span", { className: "tag " + x[1] }, x[0])) : [el("span", { className: "tag ok" }, "всичко е наред")])),
+    el("td", {}, online && n.via ? viaName(n.via) : "—"), el("td", {}, fmtDT(r.last_seen_at)));
+}
+
+function toggleDevice(id) {
+  if (getSelection().toString()) return;  // маркира се текст, не се натиска
+  if (!OPEN_DEVICES.delete(id)) OPEN_DEVICES.add(id);
+  else {
+    if (NET_DEVICE === id) { NET_DEVICE = null; clearTimeout(NET_TIMER); $("#net-box").hidden = true; }
+    if (LOG_DEVICE?.id === id) { LOG_DEVICE = null; $("#remote-log-box").hidden = true; }
+  }
+  renderDevices();
+  $(`.dev-toggle[aria-expanded]`, [...$$("#devices-body .dev-row")][NET_ROWS_SHOWN.indexOf(id)])?.focus({ preventScroll: true });
+}
+
+/* Панелите „Мрежи“ и „Дневник на достъпа“ са по един – стоят в разгънатия ред на своята колонка */
+function placeDeviceBoxes() {
+  for (const [box, id] of [["#net-box", NET_DEVICE], ["#remote-log-box", LOG_DEVICE?.id]])
+    ((id && document.getElementById(`dev-${id}`)?.firstChild) || $("#dev-park")).append($(box));
+}
+
+let NET_ROWS_SHOWN = [];
+function renderDevices() {
+  const words = $("#dev-search").value.toLowerCase().split(/\s+/).filter(Boolean), only = $("#dev-only").checked;
+  const rows = [...NET_ROWS].sort((a, b) => a.site.localeCompare(b.site, "bg") || a.name.localeCompare(b.name, "bg", { numeric: true }))
+    .filter((r) => words.every((w) => `${r.site} ${r.name} ${r.id}`.toLowerCase().includes(w)) && (!only || deviceIssues(r).length));
+  NET_ROWS_SHOWN = rows.map((r) => r.id);
+  const on = NET_ROWS.filter(isOnline).length, bad = NET_ROWS.filter((r) => deviceIssues(r).length).length;
+  $("#dev-summary").textContent = `${NET_ROWS.length} ${NET_ROWS.length === 1 ? "колонка" : "колонки"} · на линия: ${on} · за внимание: ${bad}`;
+  $("#dev-park").append($("#net-box"), $("#remote-log-box"));
+  $("#devices-body").replaceChildren(...(rows.length ? rows.flatMap((r) => OPEN_DEVICES.has(r.id) ? [deviceRow(r), deviceDetails(r)] : [deviceRow(r)])
+    : [el("tr", {}, el("td", { colSpan: 6, className: "empty" }, NET_ROWS.length ? "Няма колонки по това търсене." : "Няма регистрирани колонки."))]));
+  placeDeviceBoxes();
+}
+$("#dev-search").addEventListener("input", renderDevices);
+$("#dev-only").addEventListener("change", renderDevices);
+$("#dev-all").addEventListener("click", () => { NET_ROWS_SHOWN.forEach((id) => OPEN_DEVICES.add(id)); renderDevices(); });
+$("#dev-none").addEventListener("click", () => {
+  OPEN_DEVICES.clear(); NET_DEVICE = LOG_DEVICE = null; clearTimeout(NET_TIMER);
+  $("#net-box").hidden = $("#remote-log-box").hidden = true; renderDevices();
+});
 
 async function loadDevices() {
   loadSyncInterval().catch(() => {});
-  const rows = NET_ROWS = await api("/api/admin/devices");
-  $("#devices-body").replaceChildren(...(rows.length ? rows.flatMap((r) => {
-    const ageS = r.last_seen_at ? (Date.now() - new Date(r.last_seen_at)) / 1000 : Infinity;
-    const online = ageS < Math.max(120, 3 * (r.sync_interval_s || 60)) ? ["на линия", "ok"] : ["няма връзка", "bad"];
-    return [el("tr", {}, el("td", {}, r.name), el("td", {}, r.site), el("td", {}, fmtDT(r.last_seen_at)),
-      el("td", {}, el("span", { className: "tag " + (r.cards_up_to_date ? "ok" : "warn") }, r.cards_up_to_date ? "актуални" : "чака синхронизация")),
-      el("td", {}, r.sw_version || "—"), el("td", {}, el("span", { className: "tag " + online[1] }, online[0])), remoteCell(r)), ioRow(r, online[1] === "ok")];
-  }) : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма регистрирани колонки."))]));
+  NET_ROWS = await api("/api/admin/devices");
+  renderDevices();
   if (NET_DEVICE) loadNet().catch(() => {});
   if (!$("#remote-log-box").hidden && LOG_DEVICE) loadRemoteLog(LOG_DEVICE).catch(() => {});
 }
@@ -357,6 +425,7 @@ async function loadRemoteLog(r) {
     el("td", {}, el("span", { className: "tag " + (x.action === "remote_login" || x.action === "remote_open_denied" ? "bad" : "ok") }, REMOTE_EVENTS[x.action] || x.action)),
     el("td", {}, x.detail.until ? `до ${fmtDT(x.detail.until)}` : x.detail.error || (x.detail.from || []).join(", ")),
   )) : [el("tr", {}, el("td", { colSpan: 4, className: "empty" }, "Няма записи."))]));
+  placeDeviceBoxes();
   $("#remote-log-box").hidden = false;
 }
 
@@ -477,7 +546,7 @@ function markRefreshed() {
 async function autoRefresh() {
   if (!ME || document.hidden || $("#app").hidden || document.querySelector("dialog[open]")) return;
   const a = document.activeElement;
-  if (a && a.matches("input:not([type=search]):not([type=date]), textarea")) return;
+  if (a && a.matches("input:not([type=search]):not([type=date]):not([type=checkbox]), textarea")) return;
   const tab = $(".tab.active")?.dataset.tab;
   if (!LOADERS[tab]) return;
   try { await LOADERS[tab](); markRefreshed(); } catch { /* без връзка – следващия път */ }

@@ -71,3 +71,8 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .card-flat { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
 .actions-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 button:disabled { opacity: .5; cursor: default; }
+.dev-row { cursor: pointer; } .dev-row:hover td { background: var(--row-alt); } .dev-row.open td { border-bottom-color: transparent; font-weight: 600; }
+.dev-toggle { background: none; border: 0; padding: 4px 0; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.dev-toggle .arrow { display: inline-block; width: 18px; color: var(--muted); }
+#dev-park + *, #sync-form { margin-top: 18px; }
+.io-cell h3 { margin: 14px 0 8px; }
