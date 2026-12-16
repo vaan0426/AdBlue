@@ -97,6 +97,8 @@ class Config:
     sync_interval_s: int = 600
     # Отдалечен достъп при нужда: ["sudo", "-n", "/usr/local/sbin/adblue-remote"]; празно = изключен
     remote_cmd: list = field(default_factory=list)
+    # Wi-Fi и 4G от уеб → Колонки: ["sudo", "-n", "/usr/local/sbin/adblue-net"]; празно = изключено
+    net_cmd: list = field(default_factory=list)
     db_path: str = "/var/lib/adblue/station.db"
     hal: str = "gpiod"                 # gpiod | mock
     gpio: GpioCfg = field(default_factory=GpioCfg)

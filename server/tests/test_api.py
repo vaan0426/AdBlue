@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app import db
 from conftest import API_KEY, login
@@ -482,3 +482,40 @@ def test_every_event_kind_renders_without_data():
     from app.events import KINDS
     for kind, (title, fn) in KINDS.items():
         assert title and isinstance(fn({}, datetime.now(timezone.utc), ZoneInfo("Europe/Sofia")), str), kind
+
+def test_wifi_commands(client, device, app):
+    login(client)
+    base = "/api/admin/devices/boz-1/network"
+    secret = "taina-parola-9"
+    assert client.get(base).json() == {"pending": None, "last": None, "scan": None}
+    assert client.post(f"{base}/connect", json={"ssid": "Нет", "password": "kratka"}).status_code == 422
+    assert client.post(f"{base}/connect", json={"ssid": "Net 1", "password": secret}).status_code == 200
+    assert client.post(f"{base}/scan").status_code == 409              # една по една
+    assert secret not in client.get(base).text                        # паролата не се връща
+    r = device().json()
+    cmd = r["commands"][0]
+    assert cmd["kind"] == "wifi_connect" and cmd["data"] == {"ssid": "Net 1", "password": secret} and r["next_sync_s"] <= 15
+    assert device().json()["commands"][0]["id"] == cmd["id"]           # повтаря се, докато няма резултат
+    r = device(command_results=[{"id": cmd["id"], "ok": False, "error": "грешна парола"}]).json()
+    assert r["commands"] == [] and r["commands_done"] == [cmd["id"]]
+    last = client.get(base).json()["last"]
+    assert last["ok"] is False and last["error"] == "грешна парола" and last["ssid"] == "Net 1"
+    with app.state.engine.connect() as c:                             # паролата е изтрита от базата и я няма в дневника
+        dump = str(c.execute(select(db.device_commands)).all()) + str(c.execute(select(db.audit_log)).all())
+    assert secret not in dump and "wifi_connect" in dump
+    client.post(f"{base}/scan")
+    cid = device().json()["commands"][0]["id"]
+    device(command_results=[{"id": cid, "ok": True, "networks": [{"ssid": "A", "signal": 50}]}])
+    assert client.get(base).json()["scan"]["networks"] == [{"ssid": "A", "signal": 50}]
+    client.post(f"{base}/connect", json={"ssid": "Net 2", "password": secret})
+    with app.state.engine.begin() as c:                               # колонката не се е обадила 10 мин
+        c.execute(update(db.device_commands).values(created_at=db.utcnow() - timedelta(minutes=11)))
+    assert device().json()["commands"] == []
+    with app.state.engine.connect() as c:
+        assert secret not in str(c.execute(select(db.device_commands)).all())
+
+
+def test_wifi_commands_admin_only(client):
+    assert client.get("/api/admin/devices/boz-1/network").status_code == 401
+    login(client, "viewer", "viewer-pass-123")
+    assert client.post("/api/admin/devices/boz-1/network/scan").status_code == 403

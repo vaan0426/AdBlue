@@ -206,6 +206,89 @@ function fmtSpan(s) {
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return d ? `${d} дни ${h} ч` : h ? `${h} ч ${m} мин` : `${m} мин`;
 }
+/* Мрежи: състояние на 4G и Wi-Fi, търсене и свързване */
+const fmtMB = (b) => b === undefined ? "—" : (b / 1e6).toLocaleString("bg-BG", { maximumFractionDigits: 1 }) + " MB";
+const viaName = (v) => !v ? "няма" : v.startsWith("wwan") ? "4G" : v.startsWith("wlan") ? "Wi-Fi" : v.startsWith("eth") ? "кабел" : v;
+function modemState(m) {
+  if (!m || !m.present) return ["модемът не се вижда", "bad"];
+  if (m.lock) return ["SIM картата иска PIN", "bad"];
+  if (!m.sim) return ["няма SIM карта", "bad"];
+  if (m.state !== "connected") return ["не е свързан", "bad"];
+  return m.signal < 25 ? ["слаб сигнал", "warn"] : ["свързан", "ok"];
+}
+const modemText = (m) => !m || !m.present ? "" : [m.operator, (m.tech || "").toUpperCase(), `сигнал ${m.signal}%`,
+  m.registration === "roaming" ? "роуминг" : "", m.error || ""].filter((x) => x && x !== "--").join(" · ");
+const wifiText = (w) => w.connected ? `${w.ssid}${w.signal == null ? "" : ` · сигнал ${w.signal}%`}${w.ip ? ` · ${w.ip}` : ""}` : "не е свързан";
+function netLine(r, tag, line) {
+  const n = r.status.net || {};
+  if (!n.available || !n.wifi) return line("Интернет", tag("няма данни", ""), "");
+  const l = line("Интернет", tag(`през ${viaName(n.via)}`, n.via ? "ok" : "bad"), `4G: ${modemState(n.modem)[0]}, ${modemText(n.modem)} · Wi-Fi: ${wifiText(n.wifi)}`);
+  l.append(el("button", { className: "link", onclick: () => openNet(r.id) }, "Мрежи"));
+  return l;
+}
+let NET_DEVICE = null, NET_TIMER = null, NET_ROWS = [];
+function openNet(id) { NET_DEVICE = id; $("#net-msg").textContent = ""; loadNet().then(() => $("#net-box").scrollIntoView({ behavior: "smooth", block: "nearest" })); }
+$("#net-close").addEventListener("click", () => { NET_DEVICE = null; clearTimeout(NET_TIMER); $("#net-box").hidden = true; });
+const NET_KIND = { wifi_scan: "търсене на мрежи", wifi_connect: "свързване с", wifi_forget: "забравяне на" };
+async function loadNet() {
+  clearTimeout(NET_TIMER);
+  const id = NET_DEVICE, r = NET_ROWS.find((x) => x.id === id);
+  if (!r) return;
+  const d = await api(`/api/admin/devices/${encodeURIComponent(id)}/network`);
+  if (NET_DEVICE !== id) return;
+  const n = r.status.net || {}, m = n.modem || {}, w = n.wifi || {}, st = modemState(m), saved = n.saved || [];
+  $("#net-title").textContent = `Мрежи – ${r.name}`;
+  const line = (name, t, cls, text) => el("div", { className: "io-line" }, el("b", {}, name), el("span", { className: "tag " + cls }, t), el("span", {}, text));
+  $("#net-state").replaceChildren(
+    line("4G (SIM)", st[0], st[1], `${modemText(m)} · данни от пускането: ↓ ${fmtMB(m.rx)} ↑ ${fmtMB(m.tx)}`),
+    line("Wi-Fi", w.connected ? "свързан" : "не е свързан", w.connected ? "ok" : "", w.connected ? wifiText(w) : ""),
+    line("Интернет сега", viaName(n.via), n.via ? "ok" : "bad", `към ${fmtWhen(r.last_seen_at)}`));
+  const p = d.pending, l = d.last, what = (c) => NET_KIND[c.kind] + (c.ssid ? ` „${c.ssid}“` : "");
+  $("#net-msg").textContent = p ? `⏳ ${what(p)} – чака колонката (до около минута)…`
+    : l ? `${l.ok ? "✓" : "✗"} ${what(l)}${l.ok ? "" : ": " + (l.error || "неуспешно")} (${fmtWhen(l.at)})` : "";
+  for (const b of ["#net-scan", "#net-other"]) $(b).disabled = !!p;
+  const nets = (d.scan?.networks || []).map((x) => ({ ...x, in_use: w.connected && x.ssid === w.ssid }));
+  for (const s of saved) if (!nets.some((x) => x.ssid === s.ssid)) nets.push({ ssid: s.ssid, away: true });
+  const SEC = { psk: "парола", sae: "парола (WPA3)", open: "отворена", enterprise: "фирмен вход", wep: "стара (WEP)" };
+  $("#net-body").replaceChildren(...(nets.length ? nets.map((x) => {
+    const sv = saved.find((s) => s.ssid === x.ssid), act = el("td", {});
+    if (x.in_use) act.append(el("span", { className: "tag ok" }, "свързан"));
+    else if (x.security === "enterprise" || x.security === "wep") act.append(el("span", { className: "summary" }, "не се поддържа"));
+    else if (!x.away) act.append(el("button", { className: "link", disabled: !!p, onclick: () => openWifi(x.ssid, x.security) }, "Свържи"));
+    if (sv) act.append(" ", el("span", { className: "tag" }, "запазена"));
+    if (sv?.removable) act.append(el("button", { className: "link", disabled: !!p, onclick: () => forgetWifi(x.ssid) }, "Забрави"));
+    return el("tr", {}, el("td", {}, x.ssid), el("td", {}, x.away ? "не се вижда" : `${x.signal}%`), el("td", {}, SEC[x.security] || "—"), el("td", {}, x.band ? `${x.band} GHz` : "—"), act);
+  }) : [el("tr", {}, el("td", { colSpan: 5, className: "empty" }, "Натиснете „Потърси мрежи“."))]));
+  $("#net-scan").textContent = d.scan ? `Потърси пак (последно ${fmtWhen(d.scan.at)})` : "Потърси мрежи";
+  $("#net-box").hidden = false;
+  if (p) NET_TIMER = setTimeout(() => { if (NET_DEVICE === id && !$("#tab-devices").hidden) loadDevices().catch(() => {}); }, 4000);
+}
+async function netCommand(path, body) {
+  await api(`/api/admin/devices/${encodeURIComponent(NET_DEVICE)}/network/${path}`, { method: "POST", body: JSON.stringify(body || {}) });
+  await loadNet();
+}
+$("#net-scan").addEventListener("click", () => netCommand("scan").catch((e) => { $("#net-msg").textContent = e.message; }));
+$("#net-other").addEventListener("click", () => openWifi("", "psk"));
+function openWifi(ssid, security) {
+  const f = $("#wifi-form"); f.reset(); $("#wifi-error").textContent = "";
+  f.elements.ssid.value = ssid; f.elements.ssid.readOnly = !!ssid;
+  $("#wifi-pw").hidden = security === "open"; $("#wifi-open").hidden = security !== "open";
+  f.elements.password.required = security !== "open";
+  $("#wifi-dialog").showModal(); (ssid ? f.elements.password : f.elements.ssid).focus();
+}
+$("#wifi-cancel").addEventListener("click", () => $("#wifi-dialog").close());
+$("#wifi-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target.elements;
+  try {
+    await netCommand("connect", { ssid: f.ssid.value, password: f.password.value });
+    ev.target.reset(); $("#wifi-dialog").close();
+  } catch (e) { $("#wifi-error").textContent = e.message; }
+});
+function forgetWifi(ssid) {
+  if (confirm(`Да махна ли запазената мрежа „${ssid}“ от контролера?`)) netCommand("forget", { ssid }).catch((e) => { $("#net-msg").textContent = e.message; });
+}
+
 /* Импулси, релета и захранване – каквото е било при последното обаждане на колонката */
 function ioRow(r, online) {
   const io = r.status.io, p = r.status.power || {};
@@ -224,13 +307,14 @@ function ioRow(r, online) {
   td.append(line("Захранване", p.low_now === undefined ? tag("няма данни", "") : p.low_now ? tag("ниско напрежение", "bad") : p.low_seen ? tag("имало е спад", "warn") : tag("нормално", "ok"),
     [p.uptime_s === undefined ? "" : `контролерът работи от ${fmtSpan(p.uptime_s)}`,
       p.last_loss ? `последен спрян ток: ${fmtWhen(p.last_loss)}` : "няма записано спиране на тока"].filter(Boolean).join(" · ")));
+  td.append(netLine(r, tag, line));
   td.append(el("div", { className: "summary" }, `${online ? "Състояние към" : "Няма връзка. Последно известно към"} ${fmtWhen(r.last_seen_at)}`));
   return el("tr", { className: "io-row" }, td);
 }
 
 async function loadDevices() {
   loadSyncInterval().catch(() => {});
-  const rows = await api("/api/admin/devices");
+  const rows = NET_ROWS = await api("/api/admin/devices");
   $("#devices-body").replaceChildren(...(rows.length ? rows.flatMap((r) => {
     const ageS = r.last_seen_at ? (Date.now() - new Date(r.last_seen_at)) / 1000 : Infinity;
     const online = ageS < Math.max(120, 3 * (r.sync_interval_s || 60)) ? ["на линия", "ok"] : ["няма връзка", "bad"];
@@ -238,6 +322,7 @@ async function loadDevices() {
       el("td", {}, el("span", { className: "tag " + (r.cards_up_to_date ? "ok" : "warn") }, r.cards_up_to_date ? "актуални" : "чака синхронизация")),
       el("td", {}, r.sw_version || "—"), el("td", {}, el("span", { className: "tag " + online[1] }, online[0])), remoteCell(r)), ioRow(r, online[1] === "ok")];
   }) : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма регистрирани колонки."))]));
+  if (NET_DEVICE) loadNet().catch(() => {});
   if (!$("#remote-log-box").hidden && LOG_DEVICE) loadRemoteLog(LOG_DEVICE).catch(() => {});
 }
 

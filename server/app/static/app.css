@@ -68,3 +68,6 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .io-cell { white-space: normal; padding: 10px 12px 12px; }
 .io-line { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 3px 0; }
 .io-line b { min-width: 150px; }
+.card-flat { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.actions-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+button:disabled { opacity: .5; cursor: default; }

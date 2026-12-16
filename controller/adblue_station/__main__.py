@@ -23,6 +23,7 @@ from .hal import GpiodHal, MockHal
 from .station import Station
 from .store import Store
 from .events import EventLog, Monitor
+from .net import NetAdmin
 from .remote import RemoteAccess
 from .sync import SyncClient
 
@@ -109,10 +110,18 @@ def main():
     remote.close_on_start()
     if remote.enabled:
         threading.Thread(target=remote.loop, args=(stop,), name="remote", daemon=True).start()
+    net = NetAdmin(cfg.net_cmd, cfg.server_url)
     if cfg.server_url:
+        def on_reply(d):
+            net.on_reply(d)
+            remote.set_until(d.get("remote_until"))
         client = SyncClient(cfg, store, lambda: {**station.status(), "remote": remote.status(),
-                                                 "power": monitor.power_status() if monitor else {}},
-                            on_reply=lambda d: remote.set_until(d.get("remote_until")))
+                                                 "power": monitor.power_status() if monitor else {},
+                                                 "net": net.status()},
+                            on_reply=on_reply, results_fn=net.results)
+        net.wake = client.wake.set
+        if net.enabled:
+            threading.Thread(target=net.loop, args=(stop,), name="net", daemon=True).start()
         threading.Thread(target=client.run, args=(stop,), name="sync", daemon=True).start()
     else:
         log.warning("няма server_url – работи само локално")

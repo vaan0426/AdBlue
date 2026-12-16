@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, or_, select, text, update
 
-from . import VERSION, cardstore, db, events, reports, security
+from . import VERSION, cardstore, commands, db, events, reports, security
 from .config import Settings, load_settings
 from .normalize import normalize_card, normalize_registration
 
@@ -29,6 +29,7 @@ class SyncIn(BaseModel):
     transactions: list[dict] = Field(default_factory=list, max_length=500)
     status: dict = Field(default_factory=dict)
     events: list[dict] = Field(default_factory=list, max_length=500)
+    command_results: list[dict] = Field(default_factory=list, max_length=20)
 
 
 class LoginIn(BaseModel):
@@ -75,6 +76,11 @@ SYNC_CHOICES =(30, 60, 120, 300, 600, 900, 1800, 3600)  # колко често 
 
 class SyncIntervalIn(BaseModel):
     seconds: int
+
+
+class WifiIn(BaseModel):
+    ssid: str = Field(min_length=1, max_length=32)
+    password: str = Field("", max_length=63)
 
 
 class RemoteOpenIn(BaseModel):
@@ -203,15 +209,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             delta = cardstore.cards_delta(conn, body.cards_rev)
             conn.execute(update(db.devices).where(db.devices.c.id == device["id"]).values(
                 last_seen_at=now, sw_version=body.sw_version, last_cards_rev=body.cards_rev,
-                last_status=json.dumps(body.status, ensure_ascii=False, default=str)[:4000]))
+                last_status=json.dumps(body.status, ensure_ascii=False, default=str)[:8000]))
             for action, detail in remote_events(device["id"], old_status, body.status):
                 cardstore.audit(conn, f"колонка {device['id']}", action, detail)
             events.store_events(conn, device["id"], body.events, now)
             next_sync = sync_interval(conn)
             if until and until > now:  # докато е разрешен отдалечен достъп – обаждане поне всяка минута,
                 next_sync = min(next_sync, 60)  # за да се затвори бързо при „Затвори“
+            cmds, cmds_done, busy = commands.sync(conn, device["id"], body.command_results, now)
+            if busy:  # някой настройва мрежите в момента – по-бърз отговор
+                next_sync = min(next_sync, 15)
         return {"server_time": now.isoformat(), "accepted": accepted, "rejected": rejected,
                 "cards": delta, "next_sync_s": next_sync, "events_ok": True,
+                "commands": cmds, "commands_done": cmds_done,
                 "remote_until": until.isoformat() if until and until > now else None}
 
     # ------------------------------------------------------------ вход
@@ -611,6 +621,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     limit: int = Query(500, ge=1, le=5000), user: dict = Depends(admin_user)):
         with engine.connect() as c:
             return events.list_events(c, tz, date_from, date_to, level, q, limit)
+
+    # ------------------------------------------------------------ мрежи на колонката (Wi-Fi, 4G)
+    def queue_command(device_id: str, kind: str, data: dict, user: dict) -> dict:
+        now = db.utcnow()
+        with engine.begin() as c:
+            if not c.execute(select(db.devices.c.id).where(db.devices.c.id == device_id, db.devices.c.active.is_(True))).first():
+                raise HTTPException(404, "няма такава колонка")
+            commands.expire(c, now)
+            if commands.waiting(c, device_id):
+                raise HTTPException(409, "колонката още изпълнява предишната команда – изчакайте")
+            commands.add(c, device_id, kind, data, user["username"], now)
+            if kind != "wifi_scan":  # паролата не влиза в дневника
+                cardstore.audit(c, user["username"], kind, {"device": device_id, "ssid": data["ssid"]})
+        return {"ok": True}
+
+    @app.get("/api/admin/devices/{device_id}/network")
+    def device_network(device_id: str, user: dict = Depends(admin_user)):
+        with engine.begin() as c:
+            return commands.overview(c, device_id, db.utcnow())
+
+    @app.post("/api/admin/devices/{device_id}/network/scan")
+    def wifi_scan(device_id: str, user: dict = Depends(admin_user)):
+        return queue_command(device_id, "wifi_scan", {}, user)
+
+    @app.post("/api/admin/devices/{device_id}/network/connect")
+    def wifi_connect(device_id: str, body: WifiIn, user: dict = Depends(admin_user)):
+        if len(body.ssid.encode()) > 32 or any(ord(ch) < 32 for ch in body.ssid):
+            raise HTTPException(422, "невалидно име на мрежа")
+        if body.password and not (len(body.password) >= 8 and all(32 <= ord(ch) < 127 for ch in body.password)):
+            raise HTTPException(422, "паролата трябва да е 8–63 знака на латиница")
+        return queue_command(device_id, "wifi_connect", {"ssid": body.ssid, "password": body.password}, user)
+
+    @app.post("/api/admin/devices/{device_id}/network/forget")
+    def wifi_forget(device_id: str, body: WifiIn, user: dict = Depends(admin_user)):
+        return queue_command(device_id, "wifi_forget", {"ssid": body.ssid}, user)
 
     # ------------------------------------------------------------ отдалечен достъп до колонка
     @app.post("/api/admin/devices/{device_id}/remote")

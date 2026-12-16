@@ -26,11 +26,13 @@ def http_post(url: str, body: dict, headers: dict, timeout: float = 60) -> dict:
 
 
 class SyncClient:
-    def __init__(self, cfg, store, status_fn, post=http_post, on_reply=None):
+    def __init__(self, cfg, store, status_fn, post=http_post, on_reply=None, results_fn=None):
         self.cfg, self.store, self.status_fn, self.post = cfg, store, status_fn, post
         self.last_ok: float | None = None  # monotonic на последната успешна синхронизация
         self.interval = float(cfg.sync_interval_s)
         self.on_reply = on_reply  # получава целия отговор на централата (напр. remote_until)
+        self.results_fn = results_fn or (lambda: [])  # резултати от команди (net.py)
+        self.wake = threading.Event()  # set() = синхронизирай веднага
 
     def cloud_state(self) -> tuple[float | None, float]:
         """За дневника: последен успех и след колко секунди без връзка се смята за прекъсване."""
@@ -41,7 +43,8 @@ class SyncClient:
         batch = self.store.pending(BATCH)
         events = self.store.pending_events()
         body = {"cards_rev": int(self.store.get("cards_rev", 0)), "sw_version": VERSION,
-                "transactions": batch, "events": events, "status": self.status_fn()}
+                "transactions": batch, "events": events, "status": self.status_fn(),
+                "command_results": self.results_fn()}
         d = self.post(f"{self.cfg.server_url.rstrip('/')}/api/device/v1/sync", body,
                       {"Authorization": f"Bearer {self.cfg.device_key}"})
         self.store.mark(d["accepted"], d["rejected"])
@@ -75,4 +78,8 @@ class SyncClient:
                 log.warning("синхронизация неуспешна (%s) – нов опит след %d s", e, backoff)
                 wait = backoff
                 backoff = min(backoff * 2, float(self.cfg.sync_interval_s))
-            stop.wait(wait)
+            end = time.monotonic() + wait
+            while not stop.is_set() and (left := end - time.monotonic()) > 0:
+                if self.wake.wait(min(left, 1.0)):
+                    break
+            self.wake.clear()

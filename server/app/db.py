@@ -112,6 +112,20 @@ sessions = Table(
     Column("expires_at", DateTime(timezone=True), nullable=False),
 )
 
+device_commands = Table(
+    "device_commands", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("device_id", String(64), ForeignKey("devices.id"), nullable=False, index=True),
+    Column("kind", String(30), nullable=False),
+    Column("target", String(64), nullable=False, default=""),  # име на мрежата – за показване
+    Column("payload", Text, nullable=False, default=""),       # изтрива се след изпълнение (има парола)
+    Column("created_by", String(100), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("done_at", DateTime(timezone=True), nullable=True),
+    Column("ok", Boolean, nullable=True),
+    Column("result", Text, nullable=False, default=""),
+)
+
 meta = Table(
     "meta", metadata,
     Column("key", String(50), primary_key=True),

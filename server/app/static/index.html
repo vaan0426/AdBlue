@@ -96,6 +96,22 @@
         <thead><tr><th>Колонка</th><th>Обект</th><th>Последна връзка</th><th>Карти</th><th>Версия</th><th>Състояние</th><th>Отдалечен достъп</th></tr></thead>
         <tbody id="devices-body"></tbody>
       </table></div>
+      <div id="net-box" hidden>
+        <h3 id="net-title">Мрежи</h3>
+        <div id="net-state" class="card-flat"></div>
+        <p class="actions-left">
+          <button type="button" id="net-scan">Потърси мрежи</button>
+          <button type="button" id="net-other" class="link">Друга мрежа (скрита)…</button>
+          <button type="button" id="net-close" class="link">Скрий</button>
+          <span id="net-msg" class="summary"></span>
+        </p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Wi-Fi мрежа</th><th>Сигнал</th><th>Защита</th><th>Честота</th><th></th></tr></thead>
+          <tbody id="net-body"></tbody>
+        </table></div>
+        <p class="summary">4G остава включен винаги. Нова Wi-Fi мрежа се запазва само ако през нея има връзка с централата –
+          иначе колонката сама се връща на 4G. Командите се изпълняват до около минута.</p>
+      </div>
       <div id="remote-log-box" hidden>
         <h3 id="remote-log-title">Дневник на отдалечения достъп</h3>
         <div class="table-wrap"><table>
@@ -157,6 +173,17 @@
         <label>Нова парола отново <input name="new_password2" type="password" minlength="8" required autocomplete="new-password"></label>
         <p id="pw-error" class="error" role="alert"></p>
         <div class="actions"><button type="button" id="pw-cancel" class="secondary">Отказ</button><button type="submit">Запиши</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="wifi-dialog">
+      <form id="wifi-form" method="dialog" class="card">
+        <h2>Свързване с Wi-Fi</h2>
+        <label>Име на мрежата <input name="ssid" required maxlength="32" autocomplete="off"></label>
+        <label id="wifi-pw">Парола <input name="password" type="password" maxlength="63" autocomplete="new-password"></label>
+        <p id="wifi-open" class="summary">Мрежата е отворена – без парола. Не е препоръчително.</p>
+        <p id="wifi-error" class="error"></p>
+        <div class="actions"><button type="button" id="wifi-cancel" class="link">Отказ</button><button type="submit">Свържи</button></div>
       </form>
     </dialog>
 
