@@ -86,7 +86,7 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
 
-    reader = display_last = client = None
+    reader = display_last = client = monitor = None
     if a.sim:
         threading.Thread(target=sim_console, args=(hal, cfg, cards, buttons, station, stop), daemon=True).start()
     else:
@@ -110,7 +110,8 @@ def main():
     if remote.enabled:
         threading.Thread(target=remote.loop, args=(stop,), name="remote", daemon=True).start()
     if cfg.server_url:
-        client = SyncClient(cfg, store, lambda: {**station.status(), "remote": remote.status()},
+        client = SyncClient(cfg, store, lambda: {**station.status(), "remote": remote.status(),
+                                                 "power": monitor.power_status() if monitor else {}},
                             on_reply=lambda d: remote.set_until(d.get("remote_until")))
         threading.Thread(target=client.run, args=(stop,), name="sync", daemon=True).start()
     else:

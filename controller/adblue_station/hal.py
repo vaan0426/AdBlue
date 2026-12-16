@@ -26,6 +26,12 @@ class MockHal:
     def read_stop(self) -> bool:
         return self.stop_pressed
 
+    def relays(self) -> list[bool]:
+        return [self.pump_on, self.pump_on]
+
+    def flow_level(self) -> bool:
+        return True
+
     def inject(self, pulses: int, check: int | None = None, lost: int = 0) -> None:
         with self._lock:
             self._main += pulses
@@ -107,6 +113,14 @@ class GpiodHal:
     def set_pump(self, on: bool) -> None:
         v = self._Value.ACTIVE if on else self._Value.INACTIVE
         self.out.set_values({p: v for p in self.pump_pins})  # двете релета с една команда
+
+    def relays(self) -> list[bool]:
+        """Реалното ниво на изходите към релетата (не последната команда). Самите контакти нямат обратна връзка."""
+        return [v == self._Value.ACTIVE for v in self.out.get_values(self.pump_pins)]
+
+    def flow_level(self) -> bool:
+        """Входът на разходомера: True = отворен контакт (покой), False = затворен."""
+        return self.flow.get_value(self.g.flow_pin) == self._Value.ACTIVE
 
     def read_stop(self) -> bool:
         return self.stop is not None and self.stop.get_value(self.g.stop_pin) == self._Value.ACTIVE

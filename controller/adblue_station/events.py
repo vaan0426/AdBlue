@@ -60,6 +60,8 @@ class EventLog:
                            (True, False): ("program_crash", "error"), (True, True): ("program_restart", "info"),
                            }[(same_boot, clean)]
             self.add(kind, level, last_alive=prev.get("at"))
+            if kind == "power_loss":
+                self.store.put("last_power_loss", prev.get("at"))
         self.alive()
 
     def alive(self, clean: bool = False) -> None:
@@ -139,6 +141,7 @@ class Monitor:
         self._cand: tuple[str, float] | None = None
         self._slow_t = self._alive_t = -1e9
         self._uv_seen = False
+        self._power: dict = {}
         self._sim_seen = False
 
     @staticmethod
@@ -168,6 +171,7 @@ class Monitor:
             self.ev.add("undervoltage_seen", "warn")  # било е между две проверки
         self._uv_seen = self._uv_seen or bool(t & 0x10001)
         self.w_power.update(not t & 1, now)
+        self._power = {"low_now": bool(t & 1), "low_seen": bool(t & 0x10001)}
 
     def step(self) -> None:
         now = self.clock()
@@ -191,6 +195,15 @@ class Monitor:
                 c()
             except Exception as e:  # noqa: BLE001
                 log.debug("проверка: %s", e)
+
+    def power_status(self) -> dict:
+        """Захранване на контролера за уеб → Колонки (само чете, без външни команди)."""
+        out = {**self._power, "last_loss": self.ev.store.get("last_power_loss")}
+        try:
+            out["uptime_s"] = round(float(Path("/proc/uptime").read_text().split()[0]))
+        except (OSError, ValueError):
+            pass
+        return out
 
     def _temp(self, now: float) -> None:
         t = self.temp()

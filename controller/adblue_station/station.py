@@ -125,6 +125,9 @@ class Station:
         self.state = State.IDLE
         self.s: Session | None = None
         self.uncommanded_pulses = 0
+        self.pulses_total = 0        # от пускането на програмата, с и без разрешение
+        self.started_at = self._now_iso()
+        self.io = {"pulse_at": None, "pump_on_at": None, "pump_off_at": None, **store.get("io", {})}
         self.recent_rejects: deque = deque(maxlen=20)
         self._last_persist = 0.0
         self._msg_until = 0.0
@@ -141,6 +144,9 @@ class Station:
         self.duty = DutyTracker(cfg.duty, store, clock, wall)
         self._recover()
         self._idle_screen()
+
+    def _now_iso(self) -> str:
+        return self.wall().isoformat(timespec="seconds")
 
     # ------------------------------------------------------------ калибрация (импулса/литър)
     @property
@@ -246,6 +252,7 @@ class Station:
         self.hal.set_pump(True)
         self.duty.turned_on(now)
         self.state = State.AUTHORIZED
+        self.io["pump_on_at"] = self._now_iso()
         self._msg_until = 0
         log.info("разрешено: %s %s (%s)", card, info["registration"], info["company"])
 
@@ -260,6 +267,8 @@ class Station:
         self.s.stop_t = now
         self.state = State.STOPPING
         self._persist()
+        self.io["pump_off_at"] = self._now_iso()
+        self.store.put("io", self.io)
         log.info("спиране: %s, %.3f L", reason, self.liters(self.s.pulses))
 
     def _finalize(self):
@@ -349,6 +358,9 @@ class Station:
     def tick(self):
         now = self.clock()
         main, check, lost = self.hal.take_pulses()
+        if main:
+            self.pulses_total += main
+            self.io["pulse_at"] = self._now_iso()
         if self.s is not None:
             self.s.pulses += main
             self.s.check_pulses += check
@@ -425,6 +437,17 @@ class Station:
             self._idle_screen()
 
     # ------------------------------------------------------------ състояние за централата
+    def io_status(self) -> dict:
+        """Импулси и релета за уеб → Колонки. Вика се от нишката на синхронизацията: само чете."""
+        out = {**self.io, "pulses": self.pulses_total, "since": self.started_at, "no_flow_streak": self.no_flow_streak,
+               "pump_expected": self.state in (State.AUTHORIZED, State.DISPENSING)}
+        try:
+            out["relays"] = self.hal.relays()
+            out["flow_open"] = self.hal.flow_level()
+        except Exception:  # noqa: BLE001 – статусът не бива да спира синхронизацията
+            log.exception("неуспешно четене на входовете/изходите")
+        return out
+
     def status(self) -> dict:
         now = self.clock()
         return {
@@ -433,6 +456,7 @@ class Station:
             "pump_on_time_s": round(self.duty.on_time(now)), "pump_rest_s": round(self.duty.locked_for(now)),
             "recent_rejects": list(self.recent_rejects)[-5:],
             "pulses_per_liter": round(self.k, 4), "calibration_id": self.calibration_id,
+            "io": self.io_status(),
         }
 
     def hmi(self) -> dict:

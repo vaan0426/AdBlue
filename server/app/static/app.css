@@ -65,3 +65,6 @@ dialog { border: 0; padding: 0; background: transparent; width: min(420px, calc(
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .empty { color: var(--muted); text-align: center; padding: 24px; }
+.io-cell { white-space: normal; padding: 10px 12px 12px; }
+.io-line { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 3px 0; }
+.io-line b { min-width: 150px; }

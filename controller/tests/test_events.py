@@ -156,3 +156,32 @@ def test_all_kinds_known_by_central():
     used = set(re.findall(r'(?:\.add|\.event)\("(\w+)"', src)) | {x for p in re.findall(r'Watch\(ev, "(\w+)", "(\w+)"', src) for x in p}
     used |= {"power_loss", "reboot", "program_crash", "program_restart", "implausible_flow", "pulse_loss", "max_liters", "max_time", "pump_duty_limit"}
     assert used - set(KINDS) == set()
+
+def test_io_and_power_status(tmp_path):
+    cfg = Config(db_path=str(tmp_path / "s.db"), hal="mock", dispense=DispenseCfg(pulses_per_liter=94.0))
+    store = Store(cfg.db_path)
+    store.apply_cards({"rev": 1, "full": True, "upsert": [{"card": CARD, "registration": "CB7171CO"}], "remove": []})
+    clock, hal = Clock(), MockHal()
+    st = Station(cfg, hal, store, LogDisplay(), clock=clock, wall=clock.wall)
+    io = st.status()["io"]
+    assert io["relays"] == [False, False] and not io["pump_expected"] and io["pulses"] == 0 and io["pulse_at"] is None
+    st.on_card(CARD); hal.inject(94); st.tick()
+    io = st.status()["io"]
+    assert io["relays"] == [True, True] and io["pump_expected"] and io["pulses"] == 94 and io["pulse_at"] and io["pump_on_at"]
+    run(st, clock, 30)
+    io = st.status()["io"]
+    assert io["relays"] == [False, False] and not io["pump_expected"] and io["pump_off_at"] > io["pump_on_at"]
+    again = Station(cfg, MockHal(), store, LogDisplay(), clock=clock, wall=clock.wall).status()["io"]
+    assert again["pump_off_at"] == io["pump_off_at"] and again["pulse_at"] == io["pulse_at"] and again["pulses"] == 0
+
+    def broken():
+        raise OSError("gpio")
+    hal.relays = broken
+    assert "relays" not in st.status()["io"]             # статусът минава и при грешка в четенето
+
+    store.put("alive", {"at": "2026-12-16T08:00:00+00:00", "boot_id": "old", "clean": False})
+    ev = EventLog(store, boot_id="new"); ev.started()
+    m = Monitor(ev, db_path=cfg.db_path, routes=dict, throttled=lambda: 0x10001, temp=lambda: 40, free_mb=lambda: 9999)
+    m.step()
+    p = m.power_status()
+    assert p["low_now"] and p["low_seen"] and p["last_loss"] == "2026-12-16T08:00:00+00:00"

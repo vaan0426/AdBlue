@@ -201,15 +201,42 @@ function remoteCell(r) {
   return el("td", {}, ...parts);
 }
 
+const fmtWhen = (iso) => iso ? new Date(iso).toLocaleString("bg-BG", { timeZone: "Europe/Sofia", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "няма данни";
+function fmtSpan(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d} дни ${h} ч` : h ? `${h} ч ${m} мин` : `${m} мин`;
+}
+/* Импулси, релета и захранване – каквото е било при последното обаждане на колонката */
+function ioRow(r, online) {
+  const io = r.status.io, p = r.status.power || {};
+  const tag = (text, cls) => el("span", { className: "tag " + (online ? cls : "") }, text);
+  const line = (name, t, text) => el("div", { className: "io-line" }, el("b", {}, name), t, el("span", {}, text));
+  const td = el("td", { colSpan: 7, className: "io-cell" });
+  if (!io) { td.append("Няма данни за импулси и релета – колонката още не ги е изпратила."); return el("tr", { className: "io-row" }, td); }
+  const unc = r.status.uncommanded_pulses || 0;
+  td.append(line("Импулси", io.no_flow_streak >= 3 ? tag("вероятно не отчита", "bad") : !io.pulse_at ? tag("още няма импулс", "") : unc ? tag("има поток без карта", "warn") : tag("нормално", "ok"),
+    `последен: ${fmtWhen(io.pulse_at)} · от ${fmtWhen(io.since)}: ${io.pulses}${unc ? `, без карта: ${unc}` : ""}` +
+    (io.flow_open === undefined ? "" : ` · вход: ${io.flow_open ? "отворен (покой)" : "затворен"}`)));
+  const rel = io.relays || [], on = rel.some(Boolean), wrong = rel.some((x) => x !== io.pump_expected);
+  td.append(line("Релета на помпата", !rel.length ? tag("не се четат", "bad") : wrong ? tag("не съвпадат с командата", "bad") : on ? tag("включени", "warn") : tag("изключени", "ok"),
+    rel.map((x, i) => `${["Реле 1 (фаза)", "Реле 2 (нула)"][i] || `Реле ${i + 1}`}: ${x ? "ВКЛ" : "ИЗКЛ"}`).concat(
+      `последно включени: ${fmtWhen(io.pump_on_at)}`, `изключени: ${fmtWhen(io.pump_off_at)}`).join(" · ")));
+  td.append(line("Захранване", p.low_now === undefined ? tag("няма данни", "") : p.low_now ? tag("ниско напрежение", "bad") : p.low_seen ? tag("имало е спад", "warn") : tag("нормално", "ok"),
+    [p.uptime_s === undefined ? "" : `контролерът работи от ${fmtSpan(p.uptime_s)}`,
+      p.last_loss ? `последен спрян ток: ${fmtWhen(p.last_loss)}` : "няма записано спиране на тока"].filter(Boolean).join(" · ")));
+  td.append(el("div", { className: "summary" }, `${online ? "Състояние към" : "Няма връзка. Последно известно към"} ${fmtWhen(r.last_seen_at)}`));
+  return el("tr", { className: "io-row" }, td);
+}
+
 async function loadDevices() {
   loadSyncInterval().catch(() => {});
   const rows = await api("/api/admin/devices");
-  $("#devices-body").replaceChildren(...(rows.length ? rows.map((r) => {
+  $("#devices-body").replaceChildren(...(rows.length ? rows.flatMap((r) => {
     const ageS = r.last_seen_at ? (Date.now() - new Date(r.last_seen_at)) / 1000 : Infinity;
     const online = ageS < Math.max(120, 3 * (r.sync_interval_s || 60)) ? ["на линия", "ok"] : ["няма връзка", "bad"];
-    return el("tr", {}, el("td", {}, r.name), el("td", {}, r.site), el("td", {}, fmtDT(r.last_seen_at)),
+    return [el("tr", {}, el("td", {}, r.name), el("td", {}, r.site), el("td", {}, fmtDT(r.last_seen_at)),
       el("td", {}, el("span", { className: "tag " + (r.cards_up_to_date ? "ok" : "warn") }, r.cards_up_to_date ? "актуални" : "чака синхронизация")),
-      el("td", {}, r.sw_version || "—"), el("td", {}, el("span", { className: "tag " + online[1] }, online[0])), remoteCell(r));
+      el("td", {}, r.sw_version || "—"), el("td", {}, el("span", { className: "tag " + online[1] }, online[0])), remoteCell(r)), ioRow(r, online[1] === "ok")];
   }) : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма регистрирани колонки."))]));
   if (!$("#remote-log-box").hidden && LOG_DEVICE) loadRemoteLog(LOG_DEVICE).catch(() => {});
 }
