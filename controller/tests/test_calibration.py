@@ -19,7 +19,7 @@ def env(tmp_path):
     cfg = Config(db_path=str(tmp_path / "s.db"), hal="mock", dispense=DispenseCfg(pulses_per_liter=94.0),
                  calibration=CalibrationCfg(cards=[{"card": CAL_CARD, "name": "Калибровка Иван"}]))
     store = Store(cfg.db_path)
-    store.apply_cards({"rev": 1, "full": True, "upsert": [{"card": CARD, "registration": "CB2652CO", "company": "ТГ"}], "remove": []})
+    store.apply_cards({"rev": 1, "full": True, "upsert": [{"card": CARD, "registration": "CB7171CO", "company": "ТГ"}], "remove": []})
     clock, hal = Clock(), MockHal()
 
     def make():
@@ -164,7 +164,7 @@ def test_old_database_gets_kind_column(tmp_path):
     p = tmp_path / "old.db"
     c = sqlite3.connect(p)
     c.execute("CREATE TABLE cards (card TEXT PRIMARY KEY, registration TEXT NOT NULL, company TEXT NOT NULL DEFAULT '')")
-    c.execute("INSERT INTO cards VALUES ('0001193046','CB2652CO','ТГ')"); c.commit(); c.close()
+    c.execute("INSERT INTO cards VALUES ('0001193046','CB7171CO','ТГ')"); c.commit(); c.close()
     s = Store(str(p))
-    assert s.find_card("0001193046") == {"card": "0001193046", "registration": "CB2652CO", "company": "ТГ",
+    assert s.find_card("0001193046") == {"card": "0001193046", "registration": "CB7171CO", "company": "ТГ",
                                          "kind": "vehicle", "name": ""}

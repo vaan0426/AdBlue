@@ -198,7 +198,10 @@ class ModbusServer:
         else:
             log.debug("повторено ВКЛ на бутон %d – пренебрегнато", idx)
 
+    last_req: float | None = None  # monotonic на последната заявка от дисплея (за дневника)
+
     def handle_pdu(self, pdu: bytes) -> bytes:
+        self.last_req = time.monotonic()
         fc = pdu[0]
         try:
             if fc in (3, 4):  # четене на регистри

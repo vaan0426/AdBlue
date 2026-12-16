@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from adblue_station.modbus import ModbusServer  # noqa: E402
 
 HMI = {"state": "dispensing", "liters": 41.27, "cal_measured": 0.0, "cal_target": 0.0, "pulses_per_liter": 94.0,
-       "registration": "CB2652CO", "msg": "fill_done", "last_liters": 12.5, "pump_rest_min": 0, "flow_timeout_s": 27}
+       "registration": "CB7171CO", "msg": "fill_done", "last_liters": 12.5, "pump_rest_min": 0, "flow_timeout_s": 27}
 
 
 @pytest.fixture()
@@ -45,7 +45,7 @@ def test_read_registers(mb):
     assert regs[6] == 8            # fill_done
     assert regs[7] == 1250 and regs[8] == 9400 and regs[9] == 27
     reg = b"".join(struct.pack("<H", x) for x in regs[10:18]).decode().strip()
-    assert reg == "CB2652CO"
+    assert reg == "CB7171CO"
 
 
 def _shown(registration: str) -> str:
@@ -55,7 +55,7 @@ def _shown(registration: str) -> str:
 
 
 @pytest.mark.parametrize("reg,shown", [
-    ("CB2652CO", "CB2652CO"),       # обикновен номер – без промяна
+    ("CB7171CO", "CB7171CO"),       # обикновен номер – без промяна
     ("БEЗMПC", "BEZMPS"),           # смесена кирилица/латиница, както е в базата
     ("KAЛИБPOBKA", "KALIBROVKA"),
     ("KAЛHOB", "KALNOV"),

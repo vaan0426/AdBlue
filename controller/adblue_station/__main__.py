@@ -22,6 +22,7 @@ from .display import LogDisplay
 from .hal import GpiodHal, MockHal
 from .station import Station
 from .store import Store
+from .events import EventLog, Monitor
 from .remote import RemoteAccess
 from .sync import SyncClient
 
@@ -76,24 +77,30 @@ def main():
 
     store = Store(cfg.db_path)
     hal = MockHal() if (a.sim or cfg.hal == "mock") else GpiodHal(cfg.gpio)
-    station = Station(cfg, hal, store, LogDisplay())
+    events = EventLog(store)
+    events.started()
+    station = Station(cfg, hal, store, LogDisplay(), event=events.add)
     cards: queue.Queue = queue.Queue()
     buttons: queue.Queue = queue.Queue()  # бутони от дисплея (Modbus) или от симулатора
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
 
+    reader = display_last = client = None
     if a.sim:
         threading.Thread(target=sim_console, args=(hal, cfg, cards, buttons, station, stop), daemon=True).start()
     else:
         from .rfid import make_reader
-        make_reader(cfg.rfid, cards.put).start()
+        reader = make_reader(cfg.rfid, cards.put)
+        reader.start()
     if cfg.hmi.enabled:
         from .modbus import ModbusRtuSerial, ModbusServer
         try:
             if cfg.hmi.mode == "rtu":
-                ModbusRtuSerial(cfg.hmi.serial_port, cfg.hmi.baud, cfg.hmi.unit_id, station.hmi, buttons.put,
-                                rs485=cfg.hmi.rs485).start()
+                hmi = ModbusRtuSerial(cfg.hmi.serial_port, cfg.hmi.baud, cfg.hmi.unit_id, station.hmi, buttons.put,
+                                      rs485=cfg.hmi.rs485)
+                hmi.start()
+                display_last = lambda: hmi.core.last_req  # noqa: E731
             else:
                 ModbusServer(cfg.hmi.host, cfg.hmi.port, station.hmi, buttons.put).start()
         except OSError as e:  # колонката работи и без дисплея
@@ -108,6 +115,10 @@ def main():
         threading.Thread(target=client.run, args=(stop,), name="sync", daemon=True).start()
     else:
         log.warning("няма server_url – работи само локално")
+    if not a.sim:
+        monitor = Monitor(events, reader=reader, display_last=display_last,
+                          cloud_last=client.cloud_state if client else None, db_path=cfg.db_path)
+        threading.Thread(target=monitor.loop, args=(stop,), name="events", daemon=True).start()
 
     try:
         while not stop.is_set():
@@ -117,8 +128,11 @@ def main():
                 station.on_button(buttons.get_nowait())
             station.tick()
             stop.wait(0.05)
-    except BaseException:
+        events.alive(clean=True)  # нормално спиране – при следващото пускане не се брои за спрян ток
+    except BaseException as e:
         log.exception("критична грешка – помпата се изключва, програмата спира (systemd ще я рестартира)")
+        hal.set_pump(False)  # ПЪРВО помпата, после записът
+        events.add("program_error", "error", error=f"{type(e).__name__}: {e}"[:300])
         raise
     finally:
         hal.set_pump(False)

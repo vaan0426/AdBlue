@@ -2,7 +2,7 @@
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cards (card TEXT PRIMARY KEY, registration TEXT NOT NULL, company TEXT NOT NULL DEFAULT '');
@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS outbox (
   id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'pending', error TEXT);
 CREATE INDEX IF NOT EXISTS ix_outbox_state ON outbox(state, created_at);
+CREATE TABLE IF NOT EXISTS events (
+  n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, run TEXT NOT NULL, at TEXT NOT NULL,
+  kind TEXT NOT NULL, level TEXT NOT NULL, data TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ix_events_sent ON events(sent, n);
 """
 
 
@@ -96,6 +100,31 @@ class Store:
                       (tx["id"], json.dumps(tx), datetime.now(timezone.utc).isoformat()))
             c.execute("DELETE FROM open_session WHERE id=?", (sid,))
         self._tx(run)
+
+    # -------------------------------------------------- дневник на събитията
+    def add_event(self, eid: str, run: str, at: str, kind: str, level: str, data: dict) -> None:
+        def tx(c):
+            c.execute("INSERT INTO events(id,run,at,kind,level,data) VALUES(?,?,?,?,?,?)",
+                      (eid, run, at, kind, level, json.dumps(data, ensure_ascii=False, default=str)))
+            c.execute("DELETE FROM events WHERE n <= (SELECT MAX(n) FROM events) - 5000")  # пази последните 5000
+        self._tx(tx)
+
+    def pending_events(self, limit: int = 200) -> list[dict]:
+        return [{"id": r["id"], "at": r["at"], "kind": r["kind"], "level": r["level"], "data": json.loads(r["data"])}
+                for r in self._c().execute("SELECT * FROM events WHERE sent=0 ORDER BY n LIMIT ?", (limit,))]
+
+    def mark_events(self, sent: list[dict]) -> None:
+        """Сравнява и часа: ако междувременно е поправен (shift_events), събитието се изпраща пак."""
+        self._tx(lambda c: c.executemany("UPDATE events SET sent=1 WHERE id=? AND at=?",
+                                         [(e["id"], e["at"]) for e in sent]))
+
+    def shift_events(self, run: str, seconds: float) -> None:
+        """Часовникът е поправен: събитията от това пускане се местят и се изпращат отново."""
+        def tx(c):
+            for r in c.execute("SELECT id, at FROM events WHERE run=?", (run,)).fetchall():
+                at = (datetime.fromisoformat(r["at"]) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+                c.execute("UPDATE events SET at=?, sent=0 WHERE id=?", (at, r["id"]))
+        self._tx(tx)
 
     # -------------------------------------------------- опашка
     def pending(self, limit: int = 500) -> list[dict]:

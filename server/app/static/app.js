@@ -51,8 +51,8 @@ $("#logout").addEventListener("click", async () => { await api("/api/admin/logou
 
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
   $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
-  for (const t of ["tx", "reports", "cards", "devices", "api", "users"]) $(`#tab-${t}`).hidden = t !== b.dataset.tab;
-  ({ tx: loadTx, reports: loadReport, cards: loadCards, devices: loadDevices, api: loadApi, users: loadUsers })[b.dataset.tab]();
+  for (const t of ["tx", "reports", "cards", "devices", "events", "api", "users"]) $(`#tab-${t}`).hidden = t !== b.dataset.tab;
+  ({ tx: loadTx, reports: loadReport, cards: loadCards, devices: loadDevices, events: loadEvents, api: loadApi, users: loadUsers })[b.dataset.tab]();
 }));
 
 async function loadCompanies() {
@@ -248,6 +248,23 @@ async function loadRemoteLog(r) {
   $("#remote-log-box").hidden = false;
 }
 
+// ---------------------------------------------------------------- дневник на събитията
+let evSeq = 0;
+async function loadEvents() {
+  const my = ++evSeq;
+  const d = await api("/api/admin/events?" + params($("#ev-filter")));
+  if (my !== evSeq) return;
+  const bad = d.rows.filter((r) => r.level === "error").length, warn = d.rows.filter((r) => r.level === "warn").length;
+  $("#ev-summary").textContent = `${d.rows.length} събития · сериозни: ${bad} · предупреждения: ${warn}` + (d.has_more ? " (показани са последните)" : "");
+  $("#ev-body").replaceChildren(...(d.rows.length ? d.rows.map((r) => el("tr", {},
+    el("td", {}, new Date(r.at).toLocaleString("bg-BG", { timeZone: "Europe/Sofia" })), el("td", {}, r.device),
+    el("td", {}, el("span", { className: "tag " + ({ error: "bad", warn: "warn" }[r.level] || "ok") }, r.title)),
+    el("td", {}, r.text),
+  )) : [el("tr", {}, el("td", { colSpan: 4, className: "empty" }, "Няма събития за избрания период."))]));
+}
+$("#ev-filter").addEventListener("submit", (e) => { e.preventDefault(); loadEvents(); });
+liveSearch($("#ev-filter"), loadEvents);
+
 // ---------------------------------------------------------------- API ключове
 async function loadApi() {
   const base = location.origin;
@@ -341,7 +358,7 @@ $("#pw-form").addEventListener("submit", async (ev) => {
 // Самообновяване на отворения раздел на всеки 30 s. Пропуска, ако разделът е скрит, има отворен прозорец
 // (редакция на карта) или в момента се пише в поле – да не се губи въведеното.
 const REFRESH_MS = 30000;
-const LOADERS = { tx: () => loadTx(), reports: () => loadReport(), cards: () => loadCards(), devices: () => loadDevices() };
+const LOADERS = { tx: () => loadTx(), reports: () => loadReport(), cards: () => loadCards(), devices: () => loadDevices(), events: () => loadEvents() };
 function markRefreshed() {
   $("#refreshed").textContent = "обновено " + new Date().toLocaleTimeString("bg-BG", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }

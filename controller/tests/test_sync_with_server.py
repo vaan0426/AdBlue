@@ -29,7 +29,7 @@ def world(tmp_path):
     with app.state.engine.begin() as c:
         site = cardstore.get_or_create(c, db.sites, "Божурище")
         c.execute(insert(db.devices).values(id="boz-1", name="К1", site_id=site, key_hash=security.token_hash(KEY), active=True))
-        for n, reg in (("0001193046", "CB2652CO"), ("0001000002", "CB0239OM")):
+        for n, reg in (("0001193046", "CB7171CO"), ("0001000002", "CB8383OM")):
             cardstore.upsert_card(c, card_number=n, registration=reg, company="Транспрес Грийн", active=True, actor="t")
     client = TestClient(app)
 
@@ -44,7 +44,7 @@ def world(tmp_path):
 
 
 def tx(card="0001193046", liters=40.0):
-    return {"id": str(uuid.uuid4()), "card": card, "registration": "CB2652CO",
+    return {"id": str(uuid.uuid4()), "card": card, "registration": "CB7171CO",
             "started_at": "2026-12-10T08:00:00+00:00", "ended_at": "2026-12-10T08:02:00+00:00",
             "liters": liters, "pulses": round(liters * 94), "pulses_per_liter": 94.0,
             "stop_reason": "flow_ended", "flags": [], "status": "completed"}
@@ -53,7 +53,7 @@ def tx(card="0001193046", liters=40.0):
 def test_first_sync_downloads_cards(world):
     app, store, sync = world
     assert sync.sync_once() == 600
-    assert store.card_count() == 2 and store.find_card("0001193046")["registration"] == "CB2652CO"
+    assert store.card_count() == 2 and store.find_card("0001193046")["registration"] == "CB7171CO"
 
 
 def test_outbox_uploaded_once(world):
@@ -71,7 +71,7 @@ def test_blocked_card_removed_from_station(world):
     app, store, sync = world
     sync.sync_once()
     with app.state.engine.begin() as c:
-        cardstore.upsert_card(c, card_number="0001000002", registration="CB0239OM", company="Транспрес Грийн",
+        cardstore.upsert_card(c, card_number="0001000002", registration="CB8383OM", company="Транспрес Грийн",
                               active=False, actor="t")
     sync.sync_once()
     assert store.find_card("0001000002") is None and store.find_card("0001193046") is not None

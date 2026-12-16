@@ -12,7 +12,7 @@ from adblue_station.station import State, Station  # noqa: E402
 from adblue_station.store import Store  # noqa: E402
 
 K = 94.0
-CARD, REG = "0001193046", "CB2652CO"
+CARD, REG = "0001193046", "CB7171CO"
 
 
 class Clock:

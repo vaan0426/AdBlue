@@ -21,7 +21,7 @@ $bad  = New-Object System.Collections.Generic.List[object]
 $seen = @{}
 foreach ($r in $raw) {
   $ts = $r.'Дата/час'; $card = "$($r.'Карта')".Trim(); $fixed = $null
-  # Стар запис със слепен рег. номер пред номера на картата, напр. CB3501TO0001234567
+  # Стар запис със слепен рег. номер пред номера на картата, напр. CB9494TO0001234567
   if ($card -match '^[A-Za-zА-Яа-я0-9]+?(\d{10})$' -and $card -notmatch '^\d{10}$') { $fixed = $card; $card = $Matches[1] }
   $reason = $null
   if ($ts -notmatch '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$') { $reason = 'служебен ред / няма дата' }

@@ -74,6 +74,19 @@ transactions = Table(
     Index("ix_transactions_card", "card_number"),
 )
 
+# Дневник на събитията от колонките (спрян ток, четец, дисплей, разходомер, връзка …) – виж events.py
+device_events = Table(
+    "device_events", metadata,
+    Column("id", String(36), primary_key=True),  # UUID от колонката
+    Column("device_id", String(64), ForeignKey("devices.id"), nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("kind", String(40), nullable=False),
+    Column("level", String(10), nullable=False),  # info | warn | error
+    Column("data", Text, nullable=False),
+    Column("received_at", DateTime(timezone=True), nullable=False),
+    Index("ix_device_events_at", "at"),
+)
+
 api_clients = Table(
     "api_clients", metadata,
     Column("id", String(64), primary_key=True),

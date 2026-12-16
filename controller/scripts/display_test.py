@@ -37,7 +37,7 @@ while time.time()<end:
     put(state="idle",msg=None,liters=0.0,registration=""); hold("idle",8)
     for x in ("unknown_card","pump_rest","busy","unreadable","release_stop","no_flow"):
         put(msg=x); hold("msg "+x,4)
-    for reg in ("CB2652CO","БEЗMПC"):
+    for reg in ("CB7171CO","БEЗMПC"):
         put(state="authorized",msg=None,registration=reg,liters=0.0,flow_timeout_s=60); hold("fill "+reg,4)
         put(state="dispensing"); e=time.time()+14; log("SCREEN dispensing",reg)
         while time.time()<e and not skip.is_set(): put(liters=round(H["liters"]+.37,2),flow_timeout_s=max(0,H["flow_timeout_s"]-1)); time.sleep(.5)

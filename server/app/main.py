@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, or_, select, text, update
 
-from . import VERSION, cardstore, db, reports, security
+from . import VERSION, cardstore, db, events, reports, security
 from .config import Settings, load_settings
 from .normalize import normalize_card, normalize_registration
 
@@ -28,6 +28,7 @@ class SyncIn(BaseModel):
     sw_version: str = Field("", max_length=50)
     transactions: list[dict] = Field(default_factory=list, max_length=500)
     status: dict = Field(default_factory=dict)
+    events: list[dict] = Field(default_factory=list, max_length=500)
 
 
 class LoginIn(BaseModel):
@@ -205,11 +206,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 last_status=json.dumps(body.status, ensure_ascii=False, default=str)[:4000]))
             for action, detail in remote_events(device["id"], old_status, body.status):
                 cardstore.audit(conn, f"колонка {device['id']}", action, detail)
+            events.store_events(conn, device["id"], body.events, now)
             next_sync = sync_interval(conn)
             if until and until > now:  # докато е разрешен отдалечен достъп – обаждане поне всяка минута,
                 next_sync = min(next_sync, 60)  # за да се затвори бързо при „Затвори“
         return {"server_time": now.isoformat(), "accepted": accepted, "rejected": rejected,
-                "cards": delta, "next_sync_s": next_sync,
+                "cards": delta, "next_sync_s": next_sync, "events_ok": True,
                 "remote_until": until.isoformat() if until and until > now else None}
 
     # ------------------------------------------------------------ вход
@@ -602,6 +604,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 c.execute(insert(db.meta).values(key="sync_interval_s", value=body.seconds))
             cardstore.audit(c, user["username"], "sync_interval", {"from": old, "to": body.seconds})
         return {"seconds": body.seconds}
+
+    @app.get("/api/admin/events")
+    def list_events(date_from: date | None = None, date_to: date | None = None, q: str = "",
+                    level: str = Query("", pattern="^(|problem|info|warn|error)$"),
+                    limit: int = Query(500, ge=1, le=5000), user: dict = Depends(admin_user)):
+        with engine.connect() as c:
+            return events.list_events(c, tz, date_from, date_to, level, q, limit)
 
     # ------------------------------------------------------------ отдалечен достъп до колонка
     @app.post("/api/admin/devices/{device_id}/remote")

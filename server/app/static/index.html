@@ -28,6 +28,7 @@
       <button data-tab="reports" class="tab">Справки</button>
       <button data-tab="cards" class="tab">Карти</button>
       <button data-tab="devices" class="tab admin-only">Колонки</button>
+      <button data-tab="events" class="tab admin-only">Дневник</button>
       <button data-tab="api" class="tab admin-only">API</button>
       <button data-tab="users" class="tab admin-only">Потребители</button>
     </nav>
@@ -104,6 +105,21 @@
       </div>
     </section>
 
+    <section id="tab-events" hidden>
+      <form id="ev-filter" class="filters">
+        <input type="search" name="q" class="searchbar" placeholder="🔍 Търсене: ток, четец, разходомер, рег. №, карта…" autocomplete="off">
+        <label>От <input type="date" name="date_from"></label>
+        <label>До <input type="date" name="date_to"></label>
+        <label>Покажи <select name="level"><option value="">всичко</option><option value="problem">само проблеми</option><option value="error">само сериозни</option></select></label>
+        <button type="submit">Покажи</button>
+      </form>
+      <p id="ev-summary" class="summary"></p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Дата/час</th><th>Колонка</th><th>Събитие</th><th>Подробности</th></tr></thead>
+        <tbody id="ev-body"></tbody>
+      </table></div>
+    </section>
+
     <section id="tab-users" hidden>
       <form id="user-new" class="filters">
         <label>Потребителско име <input name="username" required pattern="[A-Za-z0-9._\-@]{3,50}" title="латински букви, цифри, . _ - @ (3–50 знака)" autocomplete="off"></label>
@@ -125,7 +141,7 @@
           <tr><td>Зареждания, справки, CSV</td><td>✓</td><td>✓</td><td>✓</td></tr>
           <tr><td>Карти за МПС – нова / промяна / спиране</td><td>✓</td><td>✓</td><td>—</td></tr>
           <tr><td>Калибровъчни карти</td><td>✓</td><td>—</td><td>—</td></tr>
-          <tr><td>Колонки, отдалечен достъп, честота на обновяване</td><td>✓</td><td>—</td><td>—</td></tr>
+          <tr><td>Колонки, дневник на събитията, отдалечен достъп, честота на обновяване</td><td>✓</td><td>—</td><td>—</td></tr>
           <tr><td>API ключове</td><td>✓</td><td>—</td><td>—</td></tr>
           <tr><td>Потребители</td><td>✓</td><td>—</td><td>—</td></tr>
         </table>

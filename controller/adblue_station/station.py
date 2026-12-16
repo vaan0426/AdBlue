@@ -114,7 +114,11 @@ class DutyTracker:
 
 
 class Station:
-    def __init__(self, cfg, hal, store, display, clock=time.monotonic, wall=utcnow):
+    def __init__(self, cfg, hal, store, display, clock=time.monotonic, wall=utcnow, event=None):
+        self.event = event or (lambda kind, level="info", **data: None)  # дневник на събитията (events.py)
+        self.no_flow_streak = 0      # поредни приети карти без нито един импулс
+        self._unc_new = 0            # импулси без разрешение, още незаписани в дневника
+        self._unc_t = -1e9
         self.cfg, self.hal, self.store, self.display = cfg, hal, store, display
         self.clock, self.wall = clock, wall
         self.hal.set_pump(False)  # ПЪРВО: помпата изключена
@@ -170,6 +174,7 @@ class Station:
     def _reject(self, card: str, reason: str):
         self.recent_rejects.append({"at": self.wall().isoformat(timespec="seconds"), "card": card, "reason": reason})
         log.info("отказ: карта %s (%s)", card, reason)
+        self.event("card_rejected", "info", card=card, reason=reason)
 
     def _tx(self, s: dict, status: str, stop_reason: str, extra_flags=(), ended_at: str | None = None) -> dict:
         k = float(s.get("k") or self.k)
@@ -197,6 +202,7 @@ class Station:
             self.store.close_session(d["id"], tx)
             log.warning("прекъснато зареждане при рестарт: %s %s %.3f L – записано като interrupted",
                         d["registration"], d["card"], tx["liters"])
+            self.event("fill_interrupted", "error", registration=d["registration"], card=d["card"], liters=tx["liters"])
 
     # ------------------------------------------------------------ събития
     def on_card(self, raw: str):
@@ -263,6 +269,7 @@ class Station:
         self.store.close_session(s.id, tx)
         self.s = None
         log.info("зареждане: %s %s %.3f L (%s)", tx["card"], tx["registration"], tx["liters"], s.stop_reason)
+        self._fill_events(s, tx)
         if s.calibration and s.pulses > 0:
             measured = round(s.pulses / s.k, 2)
             self.cal = {"pulses": s.pulses, "k_old": s.k, "measured": measured, "target": measured,
@@ -273,6 +280,24 @@ class Station:
         self.state = State.IDLE
         self.last_liters = tx["liters"]
         self._message(tx["registration"], f"{tx['liters']:.2f} L", secs=15, code="fill_done" if s.pulses > 0 else "no_flow")
+
+    def _fill_events(self, s: Session, tx: dict):
+        who = {"registration": tx["registration"], "card": tx["card"], "liters": tx["liters"]}
+        if s.pulses == 0 and s.stop_reason == "no_flow_timeout":
+            self.no_flow_streak += 1
+            # един случай = може просто да не е налято; три поредни = вероятно разходомер, кабел или помпа
+            if self.no_flow_streak >= 3:
+                self.event("flow_sensor_suspect", "error", count=self.no_flow_streak, **who)
+            else:
+                self.event("no_flow", "warn", **who)
+        elif s.pulses:
+            self.no_flow_streak = 0
+        if s.stop_reason in ("implausible_flow", "pulse_loss"):
+            self.event(s.stop_reason, "error", **who)
+        elif s.stop_reason in ("max_liters", "max_time", "pump_duty_limit"):
+            self.event(s.stop_reason, "warn", **who)
+        if "meter_channel_mismatch" in tx["flags"]:
+            self.event("meter_channel_mismatch", "error", pulses=s.pulses, check_pulses=s.check_pulses, **who)
 
     # ------------------------------------------------------------ бутони от дисплея
     def on_button(self, name: str):
@@ -312,6 +337,7 @@ class Station:
         self.store.put("calibration_history", (hist + [rec])[-50:])
         log.warning("НОВА КАЛИБРАЦИЯ %s от „%s“: %.4f -> %.4f имп/L (%d имп, отчетено %.2f L, реално %.2f L)",
                     rec["id"], c["by"], c["k_old"], k_new, c["pulses"], c["measured"], c["target"])
+        self.event("calibration_saved", "info", by=c["by"], old=round(c["k_old"], 4), new=round(k_new, 4))
         self._end_calibration("Калибрирано ✓", f"{k_new:.2f} имп/L", code="cal_saved")
 
     def _end_calibration(self, l1: str, l2: str, code: str = "cal_cancelled"):
@@ -331,7 +357,11 @@ class Station:
                 self.s.last_pulse_t = now
         elif main:
             self.uncommanded_pulses += main
+            self._unc_new += main
             log.warning("поток БЕЗ разрешение: %d импулса", main)
+        if self._unc_new and now - self._unc_t >= 600:  # най-много един запис на 10 мин
+            self.event("uncommanded_flow", "warn", pulses=self._unc_new)
+            self._unc_new, self._unc_t = 0, now
 
         if self.hal.read_stop():
             self.on_stop()

@@ -8,7 +8,7 @@ import re
 # Кирилски букви, допустими в БГ рег. номера -> латиница (след upper()).
 _CYR_TO_LAT = str.maketrans("АВЕКМНОРСТУХ", "ABEKMHOPCTYX")
 
-_LEGACY_GLUED = re.compile(r"[A-Z0-9А-Я]+?(\d{10})")  # напр. CB3501TO0001234567
+_LEGACY_GLUED = re.compile(r"[A-Z0-9А-Я]+?(\d{10})")  # напр. CB9494TO0001234567
 _HEX = re.compile(r"(?:0X)?([0-9A-F]{1,8})")
 
 

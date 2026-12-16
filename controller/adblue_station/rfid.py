@@ -138,6 +138,7 @@ class HidRfid(threading.Thread):
         self.cfg, self.rep = cfg, _Repeat(cfg, on_card)
         self.dec = HidKeyDecoder(cfg.format)
         self.running = True
+        self.connected = False  # за дневника на събитията
 
     def run(self):
         import fcntl
@@ -148,6 +149,7 @@ class HidRfid(threading.Thread):
         while self.running:
             paths = sorted(glob.glob(self.cfg.port))
             if not paths:
+                self.connected = False
                 log.error("RFID четец %s не е намерен – нов опит след 5 s", self.cfg.port)
                 time.sleep(5)
                 continue
@@ -157,6 +159,7 @@ class HidRfid(threading.Thread):
                     fcntl.ioctl(fd, 0x40044590, 1)  # EVIOCGRAB
                 except OSError:
                     log.warning("неуспешно заключване на %s (номерата ще се виждат и в конзолата)", paths[0])
+                self.connected = True
                 log.info("RFID четец (USB клавиатура): %s", paths[0])
                 while self.running:
                     data = os.read(fd, size * 64)
@@ -167,6 +170,7 @@ class HidRfid(threading.Thread):
                             if card:
                                 self.rep.emit(card)
             except OSError as e:  # четецът е изваден
+                self.connected = False
                 log.error("RFID %s: %s – нов опит след 5 s", paths[0], e)
                 time.sleep(5)
 
@@ -183,12 +187,14 @@ class SerialRfid(threading.Thread):
         self.cfg, self.rep = cfg, _Repeat(cfg, on_card)
         self.parser = FrameParser(cfg.format)
         self.running = True
+        self.connected = False  # за дневника на събитията
 
     def run(self):
         import serial  # pyserial
         while self.running:
             try:
                 with serial.Serial(self.cfg.port, self.cfg.baud, timeout=0.2) as port:
+                    self.connected = True
                     log.info("RFID четец на %s @ %d", self.cfg.port, self.cfg.baud)
                     while self.running:
                         data = port.read(64)
@@ -196,5 +202,6 @@ class SerialRfid(threading.Thread):
                             for card in self.parser.feed(data):
                                 self.rep.emit(card)
             except Exception as e:  # noqa: BLE001 – порт изчезнал/зает: опитваме отново
+                self.connected = False
                 log.error("RFID порт %s: %s – нов опит след 5 s", self.cfg.port, e)
                 time.sleep(5)
