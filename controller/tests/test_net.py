@@ -84,6 +84,13 @@ def test_bad_input_rejected(tool, tmp_path, d):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_error_texts(tool):
+    hint = "\nHint: use 'journalctl -xe' to get more details."
+    assert tool.why("Error: Connection activation failed: The Wi-Fi network could not be found" + hint) == "мрежата не се вижда от контролера"
+    assert tool.why("Error: Connection activation failed: Secrets were required, but not provided" + hint) == "грешна парола"
+    assert tool.why("Error: X" + hint) == "не се свърза: Error: X"
+
+
 def test_forget_only_own(tool):
     fake(tool)
     with pytest.raises(ValueError):

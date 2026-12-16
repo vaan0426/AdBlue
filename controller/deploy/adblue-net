@@ -172,13 +172,14 @@ def why(err):
     e = err.lower()
     if "secrets were required" in e or "802-11-wireless-security" in e:
         return "грешна парола"
-    if "ssid" in e and ("not" in e or "no network" in e) or "no suitable" in e:
+    if "could not be found" in e or "no network with ssid" in e or "no suitable" in e:
         return "мрежата не се вижда от контролера"
     if "ip configuration" in e or "ip-config" in e:
         return "мрежата не даде адрес (DHCP)"
     if "timeout" in e:
         return "мрежата не отговори навреме"
-    return "не се свърза: " + (err.strip().splitlines() or ["неизвестна причина"])[-1][:150]
+    lines = [x for x in err.strip().splitlines() if x and not x.startswith("Hint")]
+    return "не се свърза: " + (lines or ["неизвестна причина"])[0][:150]
 
 
 def internet(url):
