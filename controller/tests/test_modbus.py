@@ -44,14 +44,14 @@ def test_read_registers(mb):
     assert regs[2] == 4127         # 41.27 L
     assert regs[6] == 8            # fill_done
     assert regs[7] == 1250 and regs[8] == 9400 and regs[9] == 27
-    reg = b"".join(struct.pack(">H", x) for x in regs[10:18]).decode().strip()
+    reg = b"".join(struct.pack("<H", x) for x in regs[10:18]).decode().strip()
     assert reg == "CB2652CO"
 
 
 def _shown(registration: str) -> str:
     from adblue_station import modbus as m
     regs = m.build_registers({**HMI, "registration": registration}, 0)[10:18]
-    return b"".join(struct.pack(">H", x) for x in regs).decode("ascii").rstrip()
+    return b"".join(struct.pack("<H", x) for x in regs).decode("ascii").rstrip()
 
 
 @pytest.mark.parametrize("reg,shown", [
@@ -201,3 +201,9 @@ def test_bad_address_is_exception(mb):
     call, _ = mb
     assert call(struct.pack(">BHH", 3, 120, 20))[:2] == bytes([0x83, 2])
     assert call(struct.pack(">BHH", 43, 0, 0))[:2] == bytes([43 | 0x80, 1])
+
+
+def test_kinco_byte_order():
+    from adblue_station.modbus import ascii_regs
+    # дисплеят показва първо младшия байт на всеки регистър
+    assert ascii_regs("CB1234AB", 4) == [0x4243, 0x3231, 0x3433, 0x4241]
