@@ -7,3 +7,4 @@
 
 # Проектите на Kinco DTools – байт по байт, без промяна на редовете
 display/dtools_*/** -text
+*.dtbo binary

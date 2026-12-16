@@ -1,0 +1,1 @@
+adblue ALL=(root) NOPASSWD: /usr/local/sbin/adblue-net status, /usr/local/sbin/adblue-net scan, /usr/local/sbin/adblue-net connect, /usr/local/sbin/adblue-net forget

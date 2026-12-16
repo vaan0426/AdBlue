@@ -1,0 +1,18 @@
+[Unit]
+Description=AdBlue колонка (RFID, разходомер, помпа, дисплей, синхронизация)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=adblue
+SupplementaryGroups=gpio input dialout
+WorkingDirectory=/opt/adblue
+ExecStart=/usr/bin/python3 -m adblue_station --config /etc/adblue/config.json
+Restart=on-failure
+RestartSec=5
+# При спиране програмата сама изключва помпата (finally в main)
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

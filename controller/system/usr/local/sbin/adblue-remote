@@ -1,0 +1,35 @@
+#!/bin/bash
+# /usr/local/sbin/adblue-remote on | off | status   (root:root 0755)
+# Отваря/затваря отдалечения достъп (Tailscale). Пуска се от програмата на колонката през sudo – само с тези
+# аргументи (виж /etc/sudoers.d/adblue-remote). Защитната стена (adblue-firewall.nft) допуска през Tailscale
+# само SSH; по 4G не се приема нищо входящо.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+command -v tailscale >/dev/null || { echo "tailscale не е инсталиран" >&2; exit 2; }
+
+case "${1:-}" in
+  on)
+    systemctl start tailscaled
+    tailscale up --hostname=adblue-bozhurishte --ssh=false --accept-dns=false --accept-routes=false --timeout=60s
+    logger -t adblue-remote "ОТДАЛЕЧЕН ДОСТЪП ОТВОРЕН"
+    ;;
+  off)
+    if systemctl is-active --quiet tailscaled; then
+      tailscale down || true
+    fi
+    # прекъсва и вече влезлите отдалечено (адреси на Tailscale 100.64.0.0/10)
+    ss -K -tn state established '( sport = :22 )' dst 100.64.0.0/10 >/dev/null 2>&1 || true
+    logger -t adblue-remote "отдалеченият достъп е затворен"
+    ;;
+  status)
+    from=$(ss -Htn state established '( sport = :22 )' 2>/dev/null | awk '{print $4}' | sed 's/:[0-9]*$//' \
+           | grep -E '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.' | sort -u || true)
+    n=$(ss -Htn state established '( sport = :22 )' 2>/dev/null | awk '{print $4}' \
+        | grep -cE '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.' || true)
+    list=$(printf '%s\n' $from | sed '/^$/d' | sed 's/.*/"&"/' | paste -sd, -)
+    echo "{\"ssh_sessions\": ${n:-0}, \"ssh_from\": [${list}]}"
+    ;;
+  *)
+    echo "употреба: adblue-remote on|off|status" >&2; exit 1 ;;
+esac

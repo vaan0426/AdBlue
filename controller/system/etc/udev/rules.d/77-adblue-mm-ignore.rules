@@ -1,0 +1,4 @@
+# AdBlue: ttySC0 = дисплей (RS485), ttySC1 = RS232, ttyAMA*/ttyS* = вградени – не са модеми
+KERNEL=="ttySC[0-9]*", ENV{ID_MM_DEVICE_IGNORE}="1"
+KERNEL=="ttyAMA[0-9]*", ENV{ID_MM_DEVICE_IGNORE}="1"
+KERNEL=="ttyS[0-9]*", ENV{ID_MM_DEVICE_IGNORE}="1"

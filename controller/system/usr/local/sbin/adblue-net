@@ -1,0 +1,249 @@
+#!/usr/bin/python3 -I
+"""/usr/local/sbin/adblue-net status | scan | connect | forget   (root:root 0755)
+
+Мрежите на контролера: състояние на 4G и Wi-Fi, търсене, свързване и забравяне на Wi-Fi. Пуска се от програмата на
+колонката през sudo само с тези думи (/etc/sudoers.d/adblue-net); данните за connect/forget идват като JSON на stdin,
+за да не се вижда паролата в списъка с процеси. Отговорът е JSON на stdout.
+
+Безопасност: 4G връзката НИКОГА не се пипа. Нова Wi-Fi мрежа се запазва само ако през нея се стига до централата;
+иначе настройката се маха и се връща предишната.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+IFACE = "wlan0"
+DIR = Path("/etc/NetworkManager/system-connections")
+PREFIX = "adblue-wifi-"
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+
+
+def run(*args, timeout=60):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=ENV)
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    return r.returncode, r.stdout, r.stderr
+
+
+def split_t(line):
+    """Ред от nmcli -t: полетата са с „:“, а „:“ и „\\“ в стойностите са с „\\“ отпред."""
+    out, cur, esc = [], "", False
+    for ch in line:
+        if esc:
+            cur, esc = cur + ch, False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            out.append(cur); cur = ""
+        else:
+            cur += ch
+    return out + [cur]
+
+
+def table(fields, *args):
+    _, out, _ = run("nmcli", "-t", "-f", fields, *args)
+    return [split_t(x) for x in out.splitlines() if x]
+
+
+def security(text):
+    if "802.1X" in text:
+        return "enterprise"
+    if "WPA1" in text or "WPA2" in text:
+        return "psk"
+    if "WPA3" in text:
+        return "sae"
+    if "WEP" in text:
+        return "wep"
+    return "open"
+
+
+def networks(rescan=False):
+    if rescan:
+        run("nmcli", "dev", "wifi", "rescan", "ifname", IFACE)
+        time.sleep(6)
+    best = {}
+    for p in table("SSID,SIGNAL,SECURITY,CHAN,IN-USE", "dev", "wifi", "list", "ifname", IFACE, "--rescan", "no"):
+        if len(p) < 5 or not p[0]:
+            continue
+        n = {"ssid": p[0], "signal": int(p[1] or 0), "security": security(p[2]), "in_use": p[4].strip() == "*",
+             "band": "5" if int(p[3] or 0) > 14 else "2.4"}
+        o = best.get(p[0])
+        if o is None or (n["in_use"], n["signal"]) > (o["in_use"], o["signal"]):
+            best[p[0]] = n
+    return sorted(best.values(), key=lambda n: (not n["in_use"], -n["signal"]))[:40]
+
+
+def saved():
+    out = []
+    for p in table("NAME,UUID,TYPE", "con", "show"):
+        if len(p) == 3 and p[2] == "802-11-wireless":
+            _, s, _ = run("nmcli", "-e", "no", "-g", "802-11-wireless.ssid", "con", "show", p[1])
+            out.append({"ssid": s.rstrip("\n"), "name": p[0], "removable": p[0].startswith(PREFIX)})
+    return out[:15]
+
+
+def modem():
+    _, out, _ = run("mmcli", "-L", "-J")
+    try:
+        lst = json.loads(out)["modem-list"]
+        if not lst:
+            return {"present": False}
+        _, out, _ = run("mmcli", "-m", lst[0].rsplit("/", 1)[1], "-J")
+        m = json.loads(out)["modem"]
+        g, t = m["generic"], m["3gpp"]
+        lock = g.get("unlock-required", "--")
+        d = {"present": True, "state": g.get("state"), "signal": int(g["signal-quality"]["value"]),
+             "tech": ", ".join(g.get("access-technologies") or []), "operator": t.get("operator-name"),
+             "registration": t.get("registration-state"), "lock": lock if lock in ("sim-pin", "sim-puk") else None,
+             "sim": g.get("sim", "--") != "--",
+             "error": None if g.get("state-failed-reason", "--") == "--" else g["state-failed-reason"]}
+    except (ValueError, KeyError, IndexError, TypeError):
+        return {"present": False}
+    for k in ("rx", "tx"):
+        try:
+            d[k] = int(Path(f"/sys/class/net/wwan0/statistics/{k}_bytes").read_text())
+        except (OSError, ValueError):
+            pass
+    return d
+
+
+def active():
+    """(име на връзката по Wi-Fi или None)"""
+    for p in table("DEVICE,STATE,CONNECTION", "dev"):
+        if len(p) == 3 and p[0] == IFACE:
+            return p[2] if p[1].startswith("connected") else None
+    return None
+
+
+def status():
+    con = active()
+    wifi = {"connected": bool(con)}
+    if con:
+        _, s, _ = run("nmcli", "-e", "no", "-g", "802-11-wireless.ssid", "con", "show", con)
+        _, ip, _ = run("nmcli", "-e", "no", "-g", "IP4.ADDRESS", "dev", "show", IFACE)
+        wifi.update(ssid=s.rstrip("\n"), ip=ip.strip().split("/")[0],
+                    signal=next((n["signal"] for n in networks() if n["in_use"]), None))
+    _, r, _ = run("ip", "-j", "route", "show", "default")
+    try:
+        routes = sorted(json.loads(r or "[]"), key=lambda x: x.get("metric", 0))
+    except ValueError:
+        routes = []
+    return {"via": routes[0]["dev"] if routes else None, "wifi": wifi, "modem": modem(), "saved": saved()}
+
+
+def clean_ssid(d):
+    s = d.get("ssid")
+    if not isinstance(s, str) or not 1 <= len(s.encode()) <= 32 or any(ord(c) < 32 for c in s):
+        raise ValueError("невалидно име на мрежа")
+    return s
+
+
+def con_name(ssid):
+    return PREFIX + hashlib.sha256(ssid.encode()).hexdigest()[:10]
+
+
+def keyfile(ssid, password, sec):
+    name = con_name(ssid)
+    t = (f"[connection]\nid={name}\nuuid={uuid.uuid5(uuid.NAMESPACE_DNS, name)}\ntype=wifi\ninterface-name={IFACE}\n"
+         f"autoconnect=true\n\n[wifi]\nmode=infrastructure\nhidden=true\n"
+         f"ssid={''.join(f'{b};' for b in ssid.encode())}\n\n")
+    if sec != "open":
+        esc = password.replace("\\", "\\\\").replace(" ", "\\s")
+        t += f"[wifi-security]\nkey-mgmt={'sae' if sec == 'sae' else 'wpa-psk'}\npsk={esc}\n\n"
+    return t + "[ipv4]\nmethod=auto\nroute-metric=600\n\n[ipv6]\nmethod=auto\nroute-metric=600\n"
+
+
+def put(path, text):
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def why(err):
+    e = err.lower()
+    if "secrets were required" in e or "802-11-wireless-security" in e:
+        return "грешна парола"
+    if "could not be found" in e or "no network with ssid" in e or "no suitable" in e:
+        return "мрежата не се вижда от контролера"
+    if "ip configuration" in e or "ip-config" in e:
+        return "мрежата не даде адрес (DHCP)"
+    if "timeout" in e:
+        return "мрежата не отговори навреме"
+    lines = [x for x in err.strip().splitlines() if x and not x.startswith("Hint")]
+    return "не се свърза: " + (lines or ["неизвестна причина"])[0][:150]
+
+
+def internet(url):
+    for _ in range(3):
+        rc, out, _ = run("curl", "-s", "-o", "/dev/null", "-m", "12", "--interface", IFACE, "-w", "%{http_code}", url)
+        if rc == 0 and out == "200":
+            return True
+        time.sleep(3)
+    return False
+
+
+def connect(d):
+    ssid, pw, url = clean_ssid(d), d.get("password") or "", d.get("check_url") or ""
+    if not re.fullmatch(r"https?://[A-Za-z0-9.:/_-]+", url):
+        raise ValueError("липсва адрес за проверка")
+    seen = next((n for n in networks(rescan=True) if n["ssid"] == ssid), None)
+    sec = seen["security"] if seen else ("psk" if pw else "open")
+    if sec in ("enterprise", "wep"):
+        raise ValueError("този вид мрежа не се поддържа (само с парола WPA2/WPA3 или отворена)")
+    if sec != "open" and not (8 <= len(pw) <= 63 and all(32 <= ord(c) < 127 for c in pw)):
+        raise ValueError("паролата трябва да е 8–63 знака на латиница")
+    before, path = active(), DIR / f"{con_name(ssid)}.nmconnection"
+    old = path.read_text() if path.exists() else None
+    put(path, keyfile(ssid, pw, sec))
+    run("nmcli", "con", "load", str(path))
+    rc, _, err = run("nmcli", "-w", "45", "con", "up", "id", con_name(ssid), "ifname", IFACE, timeout=60)
+    error = why(err) if rc else None if internet(url) else "свърза се, но през мрежата няма достъп до централата"
+    if error is None:
+        return {"ok": True}
+    run("nmcli", "con", "down", "id", con_name(ssid))
+    if old is None:
+        run("nmcli", "con", "delete", "id", con_name(ssid))
+        path.unlink(missing_ok=True)
+    else:
+        put(path, old)
+        run("nmcli", "con", "load", str(path))
+    if before:
+        run("nmcli", "-w", "30", "con", "up", "id", before, "ifname", IFACE, timeout=45)
+    return {"ok": False, "error": error}
+
+
+def forget(d):
+    name = con_name(clean_ssid(d))
+    if not (DIR / f"{name}.nmconnection").exists():
+        raise ValueError("тази мрежа не е добавена от сайта и не може да се махне оттук")
+    rc, _, err = run("nmcli", "con", "delete", "id", name)
+    return {"ok": rc == 0, **({"error": err.strip()[:150]} if rc else {})}
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) == 2 else ""
+    try:
+        if action == "status":
+            out = status()
+        elif action == "scan":
+            out = {"ok": True, "networks": networks(rescan=True)}
+        elif action in ("connect", "forget"):
+            out = {"connect": connect, "forget": forget}[action](json.loads(sys.stdin.read(4096)))
+        else:
+            sys.exit("употреба: adblue-net status|scan|connect|forget")
+    except ValueError as e:
+        out = {"ok": False, "error": str(e)[:200]}
+    print(json.dumps(out, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1 @@
+adblue ALL=(root) NOPASSWD: /usr/local/sbin/adblue-remote on, /usr/local/sbin/adblue-remote off, /usr/local/sbin/adblue-remote status
