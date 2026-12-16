@@ -26,12 +26,13 @@ def http_post(url: str, body: dict, headers: dict, timeout: float = 60) -> dict:
 
 
 class SyncClient:
-    def __init__(self, cfg, store, status_fn, post=http_post, on_reply=None, results_fn=None):
+    def __init__(self, cfg, store, status_fn, post=http_post, on_reply=None, results_fn=None, extra_fn=None):
         self.cfg, self.store, self.status_fn, self.post = cfg, store, status_fn, post
         self.last_ok: float | None = None  # monotonic на последната успешна синхронизация
         self.interval = float(cfg.sync_interval_s)
         self.on_reply = on_reply  # получава целия отговор на централата (напр. remote_until)
         self.results_fn = results_fn or (lambda: [])  # резултати от команди (net.py)
+        self.extra_fn = extra_fn or (lambda: {})      # допълнителни полета (backup.py)
         self.wake = threading.Event()  # set() = синхронизирай веднага
 
     def cloud_state(self) -> tuple[float | None, float]:
@@ -44,7 +45,7 @@ class SyncClient:
         events = self.store.pending_events()
         body = {"cards_rev": int(self.store.get("cards_rev", 0)), "sw_version": VERSION,
                 "transactions": batch, "events": events, "status": self.status_fn(),
-                "command_results": self.results_fn()}
+                "command_results": self.results_fn(), **self.extra_fn()}
         d = self.post(f"{self.cfg.server_url.rstrip('/')}/api/device/v1/sync", body,
                       {"Authorization": f"Bearer {self.cfg.device_key}"})
         self.store.mark(d["accepted"], d["rejected"])

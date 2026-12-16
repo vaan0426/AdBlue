@@ -527,3 +527,28 @@ def test_page_asks_for_current_script(client):
     for name in ("app.js", "app.css"):
         url = re.search(rf'"(/static/{re.escape(name)}\?v=[0-9a-f]{{12}})"', r.text).group(1)
         assert client.get(url).status_code == 200
+
+def test_device_backup_and_restore(client, device):
+    login(client)
+    base = "/api/admin/devices/boz-1"
+    snap = lambda k: {"calibration": {"pulses_per_liter": k, "id": f"cal-{k}", "by": "Иван"},
+                      "settings": {"duty": {"max_on_s": 600, "min_off_s": 60}, "dispense": {"max_duration_s": 600, "max_liters": 100}}}
+    h1, h2 = "a" * 64, "b" * 64
+    assert device().json()["backup_want"] is False                    # стара програма – без отпечатък
+    assert device(backup_hash=h1).json()["backup_want"] is True
+    assert device(backup_hash=h1, backup=snap(93.9)).json()["backup_want"] is False
+    assert device(backup_hash=h1).json()["backup_want"] is False
+    device(backup_hash=h2, backup=snap(95))
+    bk = client.get(f"{base}/backups").json()["backups"]
+    assert [b["pulses_per_liter"] for b in bk] == [95, 93.9] and bk[1]["pump_on_s"] == 600
+    assert client.get("/api/admin/devices").json()[0]["backup"]["pulses_per_liter"] == 95
+    assert client.post(f"{base}/restore", json={"backup_id": "няма"}).status_code == 404
+    assert client.post(f"{base}/restore", json={"backup_id": bk[1]["id"]}).status_code == 200
+    cmd = device(backup_hash=h2).json()["commands"][0]
+    assert cmd["kind"] == "restore_data" and cmd["data"] == snap(93.9)
+    r = device(backup_hash=h1, command_results=[{"id": cmd["id"], "ok": True, "restart": True}]).json()
+    assert r["commands"] == [] and r["backup_want"] is False          # старото копие отново е текущото
+    d = client.get(f"{base}/backups").json()
+    assert d["backups"][0]["pulses_per_liter"] == 93.9 and d["last"]["ok"] and d["last"]["restart"]
+    login(client, "viewer", "viewer-pass-123")
+    assert client.post(f"{base}/restore", json={"backup_id": bk[1]["id"]}).status_code == 403

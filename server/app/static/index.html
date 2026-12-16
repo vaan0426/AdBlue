@@ -104,6 +104,16 @@
       <p class="summary">По-често = новите карти и зарежданията се виждат по-бързо, но повече трафик по SIM картата.
         Новата стойност важи от следващото обаждане на колонката.</p>
       <div id="dev-park" hidden>
+      <div id="bk-box" hidden>
+        <h3 id="bk-title">Данни на колонката</h3>
+        <p class="summary">Колонката сама пази тук калибрацията и настройките си – при всяка промяна. Картите и зарежданията също са в
+          платформата. „Възстанови“ връща избраното копие и праща наново всички карти; изпълнява се, когато никой не зарежда.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Копие от</th><th>Последно потвърдено</th><th>Калибрация</th><th>Помпа (работа / почивка)</th><th>Едно зареждане</th><th></th></tr></thead>
+          <tbody id="bk-body"></tbody>
+        </table></div>
+        <p class="actions-left"><button type="button" id="bk-close" class="link">Скрий</button><span id="bk-msg" class="summary"></span></p>
+      </div>
       <div id="net-box" hidden>
         <h3 id="net-title">Мрежи</h3>
         <div id="net-state" class="card-flat"></div>

@@ -15,12 +15,21 @@ ACTIONS = {"wifi_scan": "scan", "wifi_connect": "connect", "wifi_forget": "forge
 REFRESH_S = 45
 
 
+def run_json(cmd: list, action: str, data: dict | None = None) -> dict:
+    """Пуска root скрипт с една дума за действие, данни на stdin и JSON отговор."""
+    r = subprocess.run(cmd + [action], input=json.dumps(data or {}), capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-200:] or f"код {r.returncode}")
+    return json.loads(r.stdout)
+
+
 class NetAdmin:
-    def __init__(self, cmd, server_url: str = "", run=None, wake=None):
+    def __init__(self, cmd, server_url: str = "", run=None, wake=None, handlers=None):
         self.cmd = list(cmd or [])
         self.check_url = server_url.rstrip("/") + "/healthz"
         self.run = run or self._run
         self.wake = wake or (lambda: None)  # буди синхронизацията, за да замине резултатът веднага
+        self.handlers = dict(handlers or {})  # други команди: вид -> функция(данни) -> резултат
         self._q: queue.Queue = queue.Queue()
         self._seen: set[str] = set()
         self._results: dict[str, dict] = {}
@@ -32,11 +41,7 @@ class NetAdmin:
         return bool(self.cmd)
 
     def _run(self, action: str, data: dict | None = None) -> dict:
-        r = subprocess.run(self.cmd + [action], input=json.dumps(data or {}), capture_output=True, text=True,
-                           timeout=300)
-        if r.returncode != 0:
-            raise RuntimeError((r.stderr or r.stdout).strip()[-200:] or f"код {r.returncode}")
-        return json.loads(r.stdout)
+        return run_json(self.cmd, action, data)
 
     # ------------------------------------------------------------ от нишката на синхронизацията
     def status(self) -> dict:
@@ -72,9 +77,12 @@ class NetAdmin:
         action, data = ACTIONS.get(c.get("kind")), dict(c.get("data") or {})
         log.info("команда от централата: %s %s", c.get("kind"), data.get("ssid", ""))  # никога паролата
         try:
-            if action is None:
+            if c.get("kind") in self.handlers:
+                res = self.handlers[c["kind"]](data)
+            elif action is None:
                 raise RuntimeError("непозната команда")
-            res = self.run(action, {**data, "check_url": self.check_url})
+            else:
+                res = self.run(action, {**data, "check_url": self.check_url})
         except Exception as e:  # noqa: BLE001
             # грешката на TimeoutExpired/CalledProcessError не съдържа stdin (паролата)
             res = {"ok": False, "error": str(e)[:200]}

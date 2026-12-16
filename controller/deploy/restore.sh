@@ -37,7 +37,7 @@ for f in etc/systemd/system/adblue-firewall.service etc/systemd/system/adblue-st
          etc/udev/rules.d/77-adblue-mm-ignore.rules etc/NetworkManager/conf.d/90-adblue-connectivity.conf \
          etc/systemd/journald.conf.d/99-adblue.conf; do install -D -m 644 "$SYS/$f" "/$f"; done
 install -D -m 600 "$SYS/etc/NetworkManager/system-connections/adblue-4g.nmconnection" /etc/NetworkManager/system-connections/adblue-4g.nmconnection
-for f in adblue-net adblue-remote; do
+for f in adblue-net adblue-remote adblue-config; do
   install -m 755 "$SYS/usr/local/sbin/$f" /usr/local/sbin/
   visudo -cqf "$SYS/etc/sudoers.d/$f"; install -m 440 "$SYS/etc/sudoers.d/$f" /etc/sudoers.d/
 done

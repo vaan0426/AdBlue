@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, or_, select, text, update
 
-from . import VERSION, cardstore, commands, db, events, reports, security
+from . import VERSION, backups, cardstore, commands, db, events, reports, security
 from .config import Settings, load_settings
 from .normalize import normalize_card, normalize_registration
 
@@ -31,6 +31,8 @@ class SyncIn(BaseModel):
     status: dict = Field(default_factory=dict)
     events: list[dict] = Field(default_factory=list, max_length=500)
     command_results: list[dict] = Field(default_factory=list, max_length=20)
+    backup_hash: str = Field("", max_length=64)
+    backup: dict | None = None
 
 
 class LoginIn(BaseModel):
@@ -82,6 +84,10 @@ class SyncIntervalIn(BaseModel):
 class WifiIn(BaseModel):
     ssid: str = Field(min_length=1, max_length=32)
     password: str = Field("", max_length=63)
+
+
+class RestoreIn(BaseModel):
+    backup_id: str = Field(min_length=1, max_length=36)
 
 
 class RemoteOpenIn(BaseModel):
@@ -218,11 +224,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if until and until > now:  # докато е разрешен отдалечен достъп – обаждане поне всяка минута,
                 next_sync = min(next_sync, 60)  # за да се затвори бързо при „Затвори“
             cmds, cmds_done, busy = commands.sync(conn, device["id"], body.command_results, now)
+            want = backups.sync(conn, device["id"], body.backup_hash, body.backup, now)
             if busy:  # някой настройва мрежите в момента – по-бърз отговор
                 next_sync = min(next_sync, 15)
         return {"server_time": now.isoformat(), "accepted": accepted, "rejected": rejected,
                 "cards": delta, "next_sync_s": next_sync, "events_ok": True,
-                "commands": cmds, "commands_done": cmds_done,
+                "commands": cmds, "commands_done": cmds_done, "backup_want": want,
                 "remote_until": until.isoformat() if until and until > now else None}
 
     # ------------------------------------------------------------ вход
@@ -581,6 +588,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with engine.connect() as c:
             rev = cardstore.current_rev(c)
             interval = sync_interval(c)
+            copies = {d: backups.latest(c, d) for d in c.execute(select(db.devices.c.id)).scalars().all()}
             rows = c.execute(select(db.devices, db.sites.c.name.label("site"))
                              .join(db.sites, db.devices.c.site_id == db.sites.c.id)
                              .order_by(db.devices.c.id)).mappings().all()
@@ -595,6 +603,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "last_seen_at": iso(r["last_seen_at"]), "sw_version": r["sw_version"],
                         "cards_up_to_date": r["last_cards_rev"] == rev, "status": status,
                         "remote_until": iso(until) if until and until > db.utcnow() else None,
+                        "backup": backups.summary(copies[r["id"]]) if copies.get(r["id"]) else None,
                         "remote": status.get("remote") or {}, "sync_interval_s": interval})
         return out
 
@@ -624,7 +633,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return events.list_events(c, tz, date_from, date_to, level, q, limit)
 
     # ------------------------------------------------------------ мрежи на колонката (Wi-Fi, 4G)
-    def queue_command(device_id: str, kind: str, data: dict, user: dict) -> dict:
+    def queue_command(device_id: str, kind: str, data: dict, user: dict, target: str = "", detail: dict | None = None) -> dict:
         now = db.utcnow()
         with engine.begin() as c:
             if not c.execute(select(db.devices.c.id).where(db.devices.c.id == device_id, db.devices.c.active.is_(True))).first():
@@ -632,10 +641,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             commands.expire(c, now)
             if commands.waiting(c, device_id):
                 raise HTTPException(409, "колонката още изпълнява предишната команда – изчакайте")
-            commands.add(c, device_id, kind, data, user["username"], now)
+            commands.add(c, device_id, kind, data, user["username"], now, target)
             if kind != "wifi_scan":  # паролата не влиза в дневника
-                cardstore.audit(c, user["username"], kind, {"device": device_id, "ssid": data["ssid"]})
+                cardstore.audit(c, user["username"], kind, {"device": device_id, **(detail or {"ssid": data.get("ssid")})})
         return {"ok": True}
+
+    @app.get("/api/admin/devices/{device_id}/backups")
+    def device_backups(device_id: str, user: dict = Depends(admin_user)):
+        with engine.begin() as c:
+            return {"backups": backups.listing(c, device_id), **commands.overview(c, device_id, db.utcnow())}
+
+    @app.post("/api/admin/devices/{device_id}/restore")
+    def restore_device(device_id: str, body: RestoreIn, user: dict = Depends(admin_user)):
+        """Връща калибрацията и настройките от избраното копие и праща наново всички карти."""
+        with engine.connect() as c:
+            row = backups.get(c, device_id, body.backup_id)
+        if row is None:
+            raise HTTPException(404, "няма такова копие")
+        s = backups.summary(row)
+        return queue_command(device_id, "restore_data", json.loads(row["data"]), user,
+                             target=s["created_at"], detail={"backup": s})
 
     @app.get("/api/admin/devices/{device_id}/network")
     def device_network(device_id: str, user: dict = Depends(admin_user)):

@@ -112,6 +112,16 @@ sessions = Table(
     Column("expires_at", DateTime(timezone=True), nullable=False),
 )
 
+device_backups = Table(
+    "device_backups", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("device_id", String(64), ForeignKey("devices.id"), nullable=False, index=True),
+    Column("hash", String(64), nullable=False),
+    Column("data", Text, nullable=False),  # калибрация и настройки – без ключове и пароли
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("seen_at", DateTime(timezone=True), nullable=False),  # последно потвърдено от колонката
+)
+
 device_commands = Table(
     "device_commands", metadata,
     Column("id", String(36), primary_key=True),

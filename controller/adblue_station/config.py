@@ -99,6 +99,8 @@ class Config:
     remote_cmd: list = field(default_factory=list)
     # Wi-Fi и 4G от уеб → Колонки: ["sudo", "-n", "/usr/local/sbin/adblue-net"]; празно = изключено
     net_cmd: list = field(default_factory=list)
+    # Връщане на настройки от централата: ["sudo", "-n", "/usr/local/sbin/adblue-config"]; празно = изключено
+    config_cmd: list = field(default_factory=list)
     db_path: str = "/var/lib/adblue/station.db"
     hal: str = "gpiod"                 # gpiod | mock
     gpio: GpioCfg = field(default_factory=GpioCfg)

@@ -229,7 +229,7 @@ function netLine(r, tag, line) {
 let NET_DEVICE = null, NET_TIMER = null, NET_ROWS = [];
 function openNet(id) { NET_DEVICE = id; $("#net-msg").textContent = ""; loadNet().then(() => $("#net-box").scrollIntoView({ behavior: "smooth", block: "nearest" })); }
 $("#net-close").addEventListener("click", () => { NET_DEVICE = null; clearTimeout(NET_TIMER); $("#net-box").hidden = true; });
-const NET_KIND = { wifi_scan: "търсене на мрежи", wifi_connect: "свързване с", wifi_forget: "забравяне на" };
+const NET_KIND = { wifi_scan: "търсене на мрежи", wifi_connect: "свързване с", wifi_forget: "забравяне на", restore_data: "възстановяване на данните" };
 async function loadNet() {
   clearTimeout(NET_TIMER);
   const id = NET_DEVICE, r = NET_ROWS.find((x) => x.id === id);
@@ -244,7 +244,7 @@ async function loadNet() {
     line("4G (SIM)", st[0], st[1], `${modemText(m)} · данни от пускането: ↓ ${fmtMB(m.rx)} ↑ ${fmtMB(m.tx)}`),
     line("Wi-Fi", w.connected ? "свързан" : "не е свързан", w.connected ? "ok" : "", w.connected ? wifiText(w) : ""),
     line("Интернет сега", viaName(n.via), n.via ? "ok" : "bad", `към ${fmtWhen(r.last_seen_at)}`));
-  const p = d.pending, l = d.last, what = (c) => NET_KIND[c.kind] + (c.ssid ? ` „${c.ssid}“` : "");
+  const p = d.pending, l = d.last, what = (c) => NET_KIND[c.kind] + (c.ssid && c.kind !== "restore_data" ? ` „${c.ssid}“` : "");
   $("#net-msg").textContent = p ? `⏳ ${what(p)} – чака колонката (до около минута)…`
     : l ? `${l.ok ? "✓" : "✗"} ${what(l)}${l.ok ? "" : ": " + (l.error || "неуспешно")} (${fmtWhen(l.at)})` : "";
   for (const b of ["#net-scan", "#net-other"]) $(b).disabled = !!p;
@@ -290,6 +290,48 @@ function forgetWifi(ssid) {
   if (confirm(`Да махна ли запазената мрежа „${ssid}“ от контролера?`)) netCommand("forget", { ssid }).catch((e) => { $("#net-msg").textContent = e.message; });
 }
 
+/* Данни на колонката: копие в платформата и връщане */
+const fmtK = (k) => k == null ? "—" : `${(+k).toLocaleString("bg-BG", { maximumFractionDigits: 4 })} имп/л`;
+const fmtMin = (s) => s == null ? "—" : `${(s / 60).toLocaleString("bg-BG", { maximumFractionDigits: 1 })} мин`;
+function dataLine(r, tag, line) {
+  const b = r.backup, out = r.status.outbox || 0;
+  const l = line("Данни (копие)", b ? tag(out ? `${out} зареждания чакат` : "запазени", out ? "warn" : "ok") : tag("още няма копие", "warn"),
+    b ? `последно от колонката: ${fmtWhen(b.seen_at)} · калибрация ${fmtK(b.pulses_per_liter)}${b.calibrated_at ? ` от ${fmtWhen(b.calibrated_at)}` : ""}` : "");
+  if (b) l.append(el("button", { className: "link", onclick: () => openBackups(r.id) }, "Възстанови…"));
+  return l;
+}
+let BK_DEVICE = null, BK_TIMER = null;
+function closeBackups() { BK_DEVICE = null; clearTimeout(BK_TIMER); $("#bk-box").hidden = true; }
+$("#bk-close").addEventListener("click", closeBackups);
+function openBackups(id) { BK_DEVICE = id; loadBackups().catch((e) => { $("#bk-msg").textContent = e.message; }); }
+async function loadBackups() {
+  clearTimeout(BK_TIMER);
+  const id = BK_DEVICE, r = NET_ROWS.find((x) => x.id === id);
+  if (!r) return;
+  const d = await api(`/api/admin/devices/${encodeURIComponent(id)}/backups`);
+  if (BK_DEVICE !== id) return;
+  placeDeviceBoxes();
+  const p = d.pending, l = d.last;
+  $("#bk-title").textContent = `Данни – ${r.site}, ${r.name}`;
+  $("#bk-msg").textContent = p ? (p.kind === "restore_data" ? `⏳ Възстановяване на копието от ${fmtWhen(p.ssid)} – чака колонката…` : "⏳ Колонката изпълнява друга команда…")
+    : l?.kind === "restore_data" ? (l.ok ? `✓ Възстановено копие от ${fmtWhen(l.ssid)} (${fmtWhen(l.at)})${l.restart ? " – програмата се рестартира сама, когато никой не зарежда" : ""}` : `✗ Неуспешно: ${l.error || "грешка"} (${fmtWhen(l.at)})`) : "";
+  $("#bk-body").replaceChildren(...d.backups.map((b, i) => el("tr", {},
+    el("td", {}, fmtWhen(b.created_at)), el("td", {}, fmtWhen(b.seen_at)),
+    el("td", {}, `${fmtK(b.pulses_per_liter)}${b.calibrated_by ? ` · ${b.calibrated_by}` : b.calibrated_at ? "" : " · начална"}`),
+    el("td", {}, `${fmtMin(b.pump_on_s)} / ${fmtMin(b.pump_off_s)}`), el("td", {}, `до ${fmtMin(b.max_duration_s)}, ${b.max_liters ?? "—"} л`),
+    el("td", {}, i === 0 ? el("span", { className: "tag ok" }, "сега в колонката") : "", " ",
+      el("button", { className: "link", disabled: !!p, onclick: () => restoreBackup(r, b, i === 0) }, i === 0 ? "Изпрати пак" : "Възстанови")))));
+  $("#bk-box").hidden = false;
+  if (p) BK_TIMER = setTimeout(() => { if (BK_DEVICE === id && !$("#tab-devices").hidden) loadDevices().catch(() => {}); }, 4000);
+}
+async function restoreBackup(r, b, current) {
+  const text = current ? `Да изпратя ли наново данните и всички карти към „${r.site}, ${r.name}“?`
+    : `Да върна ли „${r.site}, ${r.name}“ към копието от ${fmtWhen(b.created_at)}?\n\nКалибрация: ${fmtK(b.pulses_per_liter)} (сега ${fmtK(r.backup?.pulses_per_liter)})\nПомпа: ${fmtMin(b.pump_on_s)} работа / ${fmtMin(b.pump_off_s)} почивка\nЕдно зареждане: до ${fmtMin(b.max_duration_s)}, ${b.max_liters} л\n\nКалибрацията променя отчетените литри.`;
+  if (!confirm(text)) return;
+  try { await api(`/api/admin/devices/${encodeURIComponent(r.id)}/restore`, { method: "POST", body: JSON.stringify({ backup_id: b.id }) }); await loadBackups(); }
+  catch (e) { $("#bk-msg").textContent = e.message; }
+}
+
 /* Колонки: всяка е един ред; при натискане се разгъва всичко за нея, при второ – се събира */
 const OPEN_DEVICES = new Set();
 const isOnline = (r) => !!r.last_seen_at && (Date.now() - new Date(r.last_seen_at)) / 1000 < Math.max(120, 3 * (r.sync_interval_s || 60));
@@ -331,6 +373,7 @@ function deviceDetails(r) {
   }
   td.append(netLine(r, tag, line),
     line("Карти", tag(r.cards_up_to_date ? "актуални" : "чака синхронизация", r.cards_up_to_date ? "ok" : "warn"), r.status.cards === undefined ? "" : `${r.status.cards} карти в колонката`),
+    dataLine(r, tag, line),
     remoteLine(r),
     el("div", { className: "summary" }, `${online ? "Състояние към" : "Няма връзка. Последно известно към"} ${fmtWhen(r.last_seen_at)} · версия ${r.sw_version || "—"}`));
   return el("tr", { className: "io-row", id: `dev-${r.id}` }, td);
@@ -353,6 +396,7 @@ function toggleDevice(id) {
   if (!OPEN_DEVICES.delete(id)) OPEN_DEVICES.add(id);
   else {
     if (NET_DEVICE === id) { NET_DEVICE = null; clearTimeout(NET_TIMER); $("#net-box").hidden = true; }
+    if (BK_DEVICE === id) closeBackups();
     if (LOG_DEVICE?.id === id) { LOG_DEVICE = null; $("#remote-log-box").hidden = true; }
   }
   renderDevices();
@@ -361,7 +405,7 @@ function toggleDevice(id) {
 
 /* Панелите „Мрежи“ и „Дневник на достъпа“ са по един – стоят в разгънатия ред на своята колонка */
 function placeDeviceBoxes() {
-  for (const [box, id] of [["#net-box", NET_DEVICE], ["#remote-log-box", LOG_DEVICE?.id]])
+  for (const [box, id] of [["#bk-box", BK_DEVICE], ["#net-box", NET_DEVICE], ["#remote-log-box", LOG_DEVICE?.id]])
     ((id && document.getElementById(`dev-${id}`)?.firstChild) || $("#dev-park")).append($(box));
 }
 
@@ -373,7 +417,7 @@ function renderDevices() {
   NET_ROWS_SHOWN = rows.map((r) => r.id);
   const on = NET_ROWS.filter(isOnline).length, bad = NET_ROWS.filter((r) => deviceIssues(r).length).length;
   $("#dev-summary").textContent = `${NET_ROWS.length} ${NET_ROWS.length === 1 ? "колонка" : "колонки"} · на линия: ${on} · за внимание: ${bad}`;
-  $("#dev-park").append($("#net-box"), $("#remote-log-box"));
+  $("#dev-park").append($("#bk-box"), $("#net-box"), $("#remote-log-box"));
   $("#devices-body").replaceChildren(...(rows.length ? rows.flatMap((r) => OPEN_DEVICES.has(r.id) ? [deviceRow(r), deviceDetails(r)] : [deviceRow(r)])
     : [el("tr", {}, el("td", { colSpan: 6, className: "empty" }, NET_ROWS.length ? "Няма колонки по това търсене." : "Няма регистрирани колонки."))]));
   placeDeviceBoxes();
@@ -382,7 +426,7 @@ $("#dev-search").addEventListener("input", renderDevices);
 $("#dev-only").addEventListener("change", renderDevices);
 $("#dev-all").addEventListener("click", () => { NET_ROWS_SHOWN.forEach((id) => OPEN_DEVICES.add(id)); renderDevices(); });
 $("#dev-none").addEventListener("click", () => {
-  OPEN_DEVICES.clear(); NET_DEVICE = LOG_DEVICE = null; clearTimeout(NET_TIMER);
+  closeBackups(); OPEN_DEVICES.clear(); NET_DEVICE = LOG_DEVICE = null; clearTimeout(NET_TIMER);
   $("#net-box").hidden = $("#remote-log-box").hidden = true; renderDevices();
 });
 
@@ -391,6 +435,7 @@ async function loadDevices() {
   NET_ROWS = await api("/api/admin/devices");
   renderDevices();
   if (NET_DEVICE) loadNet().catch(() => {});
+  if (BK_DEVICE) loadBackups().catch(() => {});
   if (!$("#remote-log-box").hidden && LOG_DEVICE) loadRemoteLog(LOG_DEVICE).catch(() => {});
 }
 

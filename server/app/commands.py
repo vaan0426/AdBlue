@@ -1,4 +1,4 @@
-"""Команди към колонката (Wi-Fi: търсене, свързване, забравяне).
+"""Команди към колонката (Wi-Fi: търсене, свързване, забравяне; връщане на данни от копие).
 
 Колонката ги взима при следващата си синхронизация и връща резултат. Паролата за Wi-Fi стои в базата само докато
 командата чака (най-много TTL) – щом има резултат или изтече времето, данните се изтриват. Не се показва никъде.
@@ -26,9 +26,9 @@ def waiting(conn, device_id: str):
                         .order_by(T.c.created_at)).mappings().all()
 
 
-def add(conn, device_id: str, kind: str, data: dict, actor: str, now) -> str:
+def add(conn, device_id: str, kind: str, data: dict, actor: str, now, target: str = "") -> str:
     cid = str(uuid.uuid4())
-    conn.execute(insert(T).values(id=cid, device_id=device_id, kind=kind, target=data.get("ssid", ""),
+    conn.execute(insert(T).values(id=cid, device_id=device_id, kind=kind, target=target or data.get("ssid", ""),
                                   payload=json.dumps(data, ensure_ascii=False), created_by=actor, created_at=now))
     return cid
 
@@ -40,7 +40,7 @@ def sync(conn, device_id: str, results: list[dict], now) -> tuple[list[dict], li
     for r in results:
         cid = str(r.get("id", ""))[:36]
         done.append(cid)  # потвърждава се и непознато, за да не се праща вечно
-        body = {k: v for k, v in r.items() if k in ("error", "networks")}
+        body = {k: v for k, v in r.items() if k in ("error", "networks", "restart")}
         conn.execute(update(T).where(T.c.id == cid, T.c.device_id == device_id).values(
             done_at=now, ok=bool(r.get("ok")), payload="", result=json.dumps(body, ensure_ascii=False)[:20000]))
     cmds = [{"id": c["id"], "kind": c["kind"], "data": json.loads(c["payload"] or "{}")}
@@ -58,7 +58,7 @@ def overview(conn, device_id: str, now) -> dict:
             return None
         res = json.loads(c["result"] or "{}")
         at = db.as_utc(c["done_at"] or c["created_at"])
-        return {"kind": c["kind"], "ssid": c["target"], "ok": c["ok"], "at": at.isoformat(), "error": res.get("error"),
+        return {"kind": c["kind"], "ssid": c["target"], "ok": c["ok"], "at": at.isoformat(), "error": res.get("error"), "restart": bool(res.get("restart")),
                 "by": c["created_by"]}
     q = select(T).where(T.c.device_id == device_id)
     wait = waiting(conn, device_id)
