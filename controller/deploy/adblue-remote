@@ -11,7 +11,7 @@ command -v tailscale >/dev/null || { echo "tailscale не е инсталира�
 case "${1:-}" in
   on)
     systemctl start tailscaled
-    tailscale up --ssh=false --accept-dns=false --accept-routes=false --timeout=60s
+    tailscale up --hostname=adblue-bozhurishte --ssh=false --accept-dns=false --accept-routes=false --timeout=60s
     logger -t adblue-remote "ОТДАЛЕЧЕН ДОСТЪП ОТВОРЕН"
     ;;
   off)
