@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, or_, select, text, update
 
-from . import VERSION, backups, cardstore, commands, db, events, reports, security
+from . import VERSION, backups, cardstore, commands, db, events, flowcheck, reports, security
 from .config import Settings, load_settings
 from .normalize import normalize_card, normalize_registration
 
@@ -224,6 +224,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for action, detail in remote_events(device["id"], old_status, body.status):
                 cardstore.audit(conn, f"колонка {device['id']}", action, detail)
             events.store_events(conn, device["id"], body.events, now)
+            flowcheck.check(conn, device["id"], accepted, now)
             next_sync = sync_interval(conn)
             if until and until > now:  # докато е разрешен отдалечен достъп – обаждане поне всяка минута,
                 next_sync = min(next_sync, 60)  # за да се затвори бързо при „Затвори“

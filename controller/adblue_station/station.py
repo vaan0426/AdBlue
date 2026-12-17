@@ -316,7 +316,7 @@ class Station:
             if self.no_flow_streak >= 3:
                 self.event("flow_sensor_suspect", "error", count=self.no_flow_streak, **who)
             else:
-                self.event("no_flow", "warn", **who)
+                self.event("no_flow", "error", **who)
         elif s.pulses:
             self.no_flow_streak = 0
         if s.stop_reason in ("implausible_flow", "pulse_loss"):

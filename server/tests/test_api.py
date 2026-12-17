@@ -605,3 +605,20 @@ def test_avg_flow(client, device):
     assert rows[20]["avg_lpm"] == 8.0 and rows[20]["avg_lpm_approx"] is False
     assert rows[10]["avg_lpm"] == 6.7 and rows[10]["avg_lpm_approx"] is True
     assert rows[0]["avg_lpm"] is None
+
+
+def test_low_flow_event(client, device):
+    login(client)
+    add_card(client, "0001193046", "CB7171CO", "Транспрес Грийн")
+    normal = [tx("0001193046", 20, f"2026-12-16T{8 + i:02d}:00:00+02:00", flow_s=150) for i in range(12)]  # 8 L/min
+    device(transactions=normal)
+    slow = tx("0001193046", 10, "2026-12-17T09:00:00+02:00", flow_s=120)        # 5 L/min = 62 %
+    dead = tx("0001193046", 6, "2026-12-17T10:00:00+02:00", flow_s=120)         # 3 L/min = 38 %
+    ok = tx("0001193046", 14, "2026-12-17T11:00:00+02:00", flow_s=120)          # 7 L/min = 88 %
+    small = tx("0001193046", 1, "2026-12-17T12:00:00+02:00", flow_s=60)         # малко доливане – без проверка
+    device(transactions=[slow, dead, ok, small])
+    device(transactions=[slow])                                                 # повторно изпращане – без дубликат
+    ev = [e for e in client.get("/api/admin/events").json()["rows"] if e["kind"] == "low_flow"]
+    assert sorted(e["level"] for e in ev) == ["error", "warn"]
+    warn = next(e for e in ev if e["level"] == "warn")
+    assert warn["title"] == "Нисък дебит" and warn["text"].startswith("5,0 L/min при обичайно 8,0 L/min (62 %)")

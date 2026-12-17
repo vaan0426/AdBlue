@@ -40,6 +40,13 @@ def _lasted(d: dict, at, tz) -> str:
     return f"прекъсването е продължило {_dur(d.get('seconds'))}"
 
 
+def _n(x) -> str:
+    try:
+        return f"{float(x):.1f}".replace(".", ",")
+    except (TypeError, ValueError):
+        return "?"
+
+
 def _hint(text: str):
     return lambda d, at, tz: text
 
@@ -70,7 +77,9 @@ KINDS = {
     "disk_low": ("Малко свободно място на картата", lambda d, at, tz: f"{d.get('free_mb', '?')} MB"),
     "disk_ok": ("Свободното място е достатъчно", _hint("")),
     "clock_fixed": ("Часовникът е сверен", lambda d, at, tz: f"беше {'назад' if (d.get('seconds') or 0) > 0 else 'напред'} с {_dur(abs(d.get('seconds') or 0))}"),
-    "no_flow": ("Карта без отчетено количество", lambda d, at, tz: _who(d, at, tz) + " – не е налято или разходомерът не отчита"),
+    "no_flow": ("Няма дебит след пускане", lambda d, at, tz: "дебит 0 L/min · " + _who(d, at, tz) + " – помпата е пусната, но не е отчетен поток (не е налято, помпата или разходомерът не работят)"),
+    "low_flow": ("Нисък дебит", lambda d, at, tz: f"{_n(d.get('lpm'))} L/min при обичайно {_n(d.get('usual_lpm'))} L/min ({d.get('pct')} %) · "
+                 + _who(d, at, tz) + f" · обичайният е от последните {d.get('samples')} зареждания"),
     "flow_sensor_suspect": ("Разходомерът вероятно не отчита", lambda d, at, tz: f"{d.get('count')} поредни карти без нито един импулс; последна: {_who(d, at, tz)}"),
     "implausible_flow": ("Нереален дебит – смущения по разходомера", _who),
     "pulse_loss": ("Изпуснати импулси от разходомера", _who),
