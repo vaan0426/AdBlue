@@ -66,6 +66,7 @@ transactions = Table(
     Column("volume_ml", Integer, nullable=False),
     Column("pulses", BigInteger, nullable=True),
     Column("pulses_per_liter", Float, nullable=True),
+    Column("flow_s", Float, nullable=True),  # секунди реален поток (първи → последен импулс), за среден дебит
     Column("stop_reason", String(40), nullable=False, default=""),
     Column("flags", String(400), nullable=False, default=""),
     Column("status", String(20), nullable=False, default="completed"),
@@ -187,9 +188,16 @@ def _migrate(engine: Engine) -> None:
             conn.execute(text(f"ALTER TABLE devices ADD COLUMN remote_until {ts}"))
 
 
+def _migrate_flow(engine: Engine) -> None:
+    if "flow_s" not in {c["name"] for c in inspect(engine).get_columns("transactions")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE transactions ADD COLUMN flow_s FLOAT"))
+
+
 def init_db(engine: Engine) -> None:
     metadata.create_all(engine)
     _migrate(engine)
+    _migrate_flow(engine)
     with engine.begin() as conn:
         if conn.execute(select(meta.c.key).where(meta.c.key == "card_rev")).first() is None:
             conn.execute(insert(meta).values(key="card_rev", value=0))

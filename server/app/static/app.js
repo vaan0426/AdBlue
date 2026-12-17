@@ -78,9 +78,11 @@ async function loadTx() {
   $("#tx-body").replaceChildren(...(d.rows.length ? d.rows.map((r) => txTr(r, fmtDT(r.started_at)))
     : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма зареждания за избрания период."))]));
 }
-function txTr(r, when) {
+const fmtLpm = (r) => r.avg_lpm == null ? "—" : (r.avg_lpm_approx ? "≈ " : "") + r.avg_lpm.toLocaleString("bg-BG", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+function txTr(r, when, withFlow = false) {
   return el("tr", {},
     el("td", {}, when), el("td", {}, r.registration), el("td", { className: "num" }, fmtL(r.liters)),
+    ...(withFlow ? [el("td", { className: "num", title: r.avg_lpm_approx ? "приблизително: от началото до края на зареждането" : "" }, fmtLpm(r))] : []),
     el("td", { className: "mono" }, r.card_number), el("td", {}, r.site), el("td", {}, r.company),
     el("td", {}, ...r.flags.map((f) => el("span", { className: "tag " + (FLAG_LABELS[f]?.[1] || "warn") }, FLAG_LABELS[f]?.[0] || f)),
       ...(r.liters === 0 ? [el("span", { className: "tag warn" }, "0 L")] : [])));
@@ -252,8 +254,8 @@ async function loadHome() {
     $("#today-when").textContent = "Дата/час";
   }
   $("#today-summary").textContent = `${t.total_count} зареждания · ${fmtL1(t.total_liters)} L` + (t.rows.length < t.total_count ? ` (показани последните ${t.rows.length})` : "");
-  $("#today-body").replaceChildren(...(t.rows.length ? t.rows.map((x) => txTr(x, range ? fmtDT(x.started_at) : whenTime(x.started_at)))
-    : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, range ? "Няма зареждания за периода." : "Днес още няма зареждания."))]));
+  $("#today-body").replaceChildren(...(t.rows.length ? t.rows.map((x) => txTr(x, range ? fmtDT(x.started_at) : whenTime(x.started_at), true))
+    : [el("tr", {}, el("td", { colSpan: 8, className: "empty" }, range ? "Няма зареждания за периода." : "Днес още няма зареждания."))]));
 }
 
 // ---------------------------------------------------------------- справки

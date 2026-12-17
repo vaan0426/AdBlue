@@ -591,3 +591,17 @@ def test_dashboard_range(client, device):
     assert y["unit"] == "month" and len(y["days"]) == 12 and y["liters"] == 10
     assert [b["liters"] for b in y["days"]][10:] == [4, 6] and y["days"][11]["weekday"] == "дек 2026"
     assert "range" not in client.get("/api/admin/dashboard").json()
+
+
+def test_avg_flow(client, device):
+    login(client)
+    add_card(client, "0001193046", "CB7171CO", "Транспрес Грийн")
+    device(transactions=[
+        tx("0001193046", 20, "2026-12-17T09:00:00+02:00", flow_s=150),                      # точно: 20 L за 2,5 мин
+        tx("0001193046", 10, "2026-12-17T10:00:00+02:00", ended_at="2026-12-17T10:01:43+02:00"),  # старо: 103 s − 13 s
+        tx("0001193046", 0, "2026-12-17T11:00:00+02:00", flow_s=0),
+    ])
+    rows = {r["liters"]: r for r in client.get("/api/admin/transactions").json()["rows"]}
+    assert rows[20]["avg_lpm"] == 8.0 and rows[20]["avg_lpm_approx"] is False
+    assert rows[10]["avg_lpm"] == 6.7 and rows[10]["avg_lpm_approx"] is True
+    assert rows[0]["avg_lpm"] is None

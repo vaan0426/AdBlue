@@ -271,3 +271,15 @@ def test_pump_countdown(env):
     run(st, clock, cfg.duty.min_off_s + 1, step=1.0)
     h = st.hmi()
     assert h["pump_rest_s"] == 0 and h["pump_work_left_s"] == cfg.duty.max_on_s and h["msg"] is None
+
+
+def test_flow_seconds_in_transaction(env):
+    cfg, store, hal, clock, make = env
+    st = make()
+    st.on_card(CARD)
+    run(st, clock, 5)                      # чакане преди потока – не се брои
+    run(st, clock, 60, lpm=30)             # 60 s поток
+    run(st, clock, cfg.dispense.flow_end_s + cfg.dispense.settle_s + 1)
+    tx = outbox(store)[0]
+    assert tx["flow_s"] == pytest.approx(60, abs=0.5)
+    assert tx["liters"] / tx["flow_s"] * 60 == pytest.approx(30, rel=0.03)

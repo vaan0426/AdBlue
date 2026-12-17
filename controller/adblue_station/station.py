@@ -51,6 +51,7 @@ class Session:
     check_pulses: int = 0
     lost: int = 0
     last_pulse_t: float | None = None
+    first_pulse_t: float | None = None   # за средния дебит: от първия до последния импулс
     stop_reason: str = ""
     stop_t: float | None = None
     win_t: float | None = None   # прозорец за проверка на дебита
@@ -208,7 +209,16 @@ class Station:
             "liters": round(pulses / k, 3), "pulses": pulses, "pulses_per_liter": k,
             "calibration_id": self.calibration_id,
             "stop_reason": stop_reason, "flags": flags, "status": status,
+            "flow_s": self._flow_s(s),
         }
+
+    @staticmethod
+    def _flow_s(s: dict) -> float | None:
+        """Секунди реален поток. Импулсите идват на порции (на всеки tick), затова се добавя една порция отгоре."""
+        a, b = s.get("first_pulse_t"), s.get("last_pulse_t")
+        if a is None or b is None or b < a:
+            return None
+        return round(b - a + 0.1, 1)
 
     def _recover(self):
         for d in self.store.open_sessions():
@@ -374,6 +384,8 @@ class Station:
             self.s.check_pulses += check
             self.s.lost += lost
             if main:
+                if self.s.first_pulse_t is None:
+                    self.s.first_pulse_t = now
                 self.s.last_pulse_t = now
         elif main:
             self.uncommanded_pulses += main

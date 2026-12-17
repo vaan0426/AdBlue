@@ -121,6 +121,7 @@ class TxIn(BaseModel):
     liters: float = Field(ge=0, le=1000)
     pulses: int | None = Field(None, ge=0)
     pulses_per_liter: float | None = Field(None, gt=0, le=10000)
+    flow_s: float | None = Field(None, ge=0, le=86400)
     stop_reason: str = Field("", max_length=40)
     flags: list[Flag] = Field(default_factory=list, max_length=20)
     status: str = Field("completed", max_length=20)
@@ -178,6 +179,7 @@ def store_transactions(conn: Connection, device: dict | None, items: list, now: 
             volume_ml=round(t.liters * 1000),
             pulses=t.pulses,
             pulses_per_liter=t.pulses_per_liter,
+            flow_s=t.flow_s,
             stop_reason=t.stop_reason,
             flags=",".join(flags)[:400],
             status=t.status,

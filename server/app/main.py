@@ -111,6 +111,10 @@ def remote_events(device_id: str, old: dict, new: dict) -> list[tuple[str, dict]
     return ev
 
 
+# чакане без поток в края на зареждане (flow_end_s 10 s + settle_s 3 s) – за приблизителния дебит на старите записи
+FLOW_TAIL_S = 13
+
+
 def iso(dt):
     dt = db.as_utc(dt)
     return dt.isoformat() if dt else None
@@ -343,7 +347,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "site": r.site or "", "device": r.device or "", "card_number": r.card_number,
                 "registration": r.registration, "company": r.company_name,
                 "liters": r.volume_ml / 1000, "stop_reason": r.stop_reason,
-                "flags": [f for f in r.flags.split(",") if f], "status": r.status}
+                "flags": [f for f in r.flags.split(",") if f], "status": r.status, **avg_flow(r)}
+
+    def avg_flow(r) -> dict:
+        """Среден дебит L/min. Точен – по времето на реалния поток (flow_s от колонката). За по-старите
+        записи – приблизително: от начало до край, без чакането накрая (flow_end_s + settle_s)."""
+        if not r.volume_ml:
+            return {"avg_lpm": None, "avg_lpm_approx": False}
+        if r.flow_s and r.flow_s >= 3:
+            return {"avg_lpm": round(r.volume_ml / 1000 / r.flow_s * 60, 1), "avg_lpm_approx": False}
+        if r.ended_at and r.device_id:
+            secs = (db.as_utc(r.ended_at) - db.as_utc(r.started_at)).total_seconds() - FLOW_TAIL_S
+            if secs >= 3:
+                return {"avg_lpm": round(r.volume_ml / 1000 / secs * 60, 1), "avg_lpm_approx": True}
+        return {"avg_lpm": None, "avg_lpm_approx": False}
 
     @app.get("/api/admin/transactions")
     def list_transactions(date_from: date | None = None, date_to: date | None = None, q: str = "",
