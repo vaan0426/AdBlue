@@ -207,3 +207,10 @@ def test_kinco_byte_order():
     from adblue_station.modbus import ascii_regs
     # дисплеят показва първо младшия байт на всеки регистър
     assert ascii_regs("CB1234AB", 4) == [0x4243, 0x3231, 0x3433, 0x4241]
+
+
+def test_pump_countdown_registers():
+    from adblue_station import modbus as m
+    r = m.build_registers({**HMI, "pump_rest_s": 95, "pump_work_left_s": 1199}, 0)
+    assert r[21:25] == [1, 35, 19, 59]   # почивка 01:35, работа 19:59
+    assert m.build_registers(HMI, 0)[21:25] == [0, 0, 0, 0]

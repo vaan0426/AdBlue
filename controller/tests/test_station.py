@@ -248,3 +248,26 @@ def test_card_formats_accepted(env):
     st = make()
     st.on_card("1193046")                 # без водещи нули
     assert hal.pump_on is True
+
+
+def test_pump_countdown(env):
+    """Обратен брояч: оставаща работа до почивка и оставаща почивка (за дисплея и централата)."""
+    cfg, store, hal, clock, make = env
+    st = make()
+    assert st.hmi()["pump_work_left_s"] == cfg.duty.max_on_s and st.hmi()["pump_rest_s"] == 0
+    st.on_card(CARD)
+    run(st, clock, 60, lpm=30)
+    left = st.hmi()["pump_work_left_s"]
+    assert cfg.duty.max_on_s - 62 <= left <= cfg.duty.max_on_s - 59
+    while st.duty.locked_for(clock()) == 0:          # пълни, докато защитата спре помпата
+        if st.state == State.IDLE:
+            st.on_card(CARD)
+        run(st, clock, 30, lpm=30)
+    run(st, clock, cfg.dispense.settle_s + 1)
+    h = st.hmi()
+    assert h["pump_work_left_s"] == 0 and 0 < h["pump_rest_s"] <= cfg.duty.min_off_s
+    assert h["msg"] == "pump_rest"                  # съобщението стои през цялата почивка
+    assert st.status()["pump_rest_s"] > 0 and st.status()["duty_min_off_s"] == round(cfg.duty.min_off_s)
+    run(st, clock, cfg.duty.min_off_s + 1, step=1.0)
+    h = st.hmi()
+    assert h["pump_rest_s"] == 0 and h["pump_work_left_s"] == cfg.duty.max_on_s and h["msg"] is None

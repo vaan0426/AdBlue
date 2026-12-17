@@ -89,6 +89,10 @@ def build_registers(h: dict, heartbeat: int, progress: int = 100) -> list[int]:
     r[8] = u16(h["pulses_per_liter"] * 100)
     r[9] = u16(h.get("flow_timeout_s", 0))
     r[10:18] = ascii_regs(display_text(h.get("registration", "")), 8)
+    # обратни броячи на помпата (минути и секунди поотделно – Kinco показва ММ:СС с два обекта Number)
+    rest, work = int(h.get("pump_rest_s", 0)), int(h.get("pump_work_left_s", 0))
+    r[21], r[22] = u16(rest // 60), u16(rest % 60)   # 4x22 / 4x23: почивка – оставащи мин / сек
+    r[23], r[24] = u16(work // 60), u16(work % 60)   # 4x24 / 4x25: работа до почивка – мин / сек
     return r
 
 

@@ -109,6 +109,14 @@ class DutyTracker:
     def on_time(self, now: float) -> float:
         return self.accum + (now - self.on_since if self.on_since is not None else 0.0)
 
+    def work_left(self, now: float) -> float:
+        """Колко още може да работи помпата до задължителната почивка (за обратния брояч)."""
+        if self.locked_for(now) > 0:
+            return 0.0
+        if self.on_since is None and now - self.off_since >= self.cfg.min_off_s:
+            return float(self.cfg.max_on_s)  # почивала е достатъчно – следващото пускане е нов цикъл
+        return max(0.0, self.cfg.max_on_s - self.on_time(now))
+
     def exceeded(self, now: float) -> bool:
         return self.on_since is not None and self.on_time(now) >= self.cfg.max_on_s
 
@@ -433,7 +441,8 @@ class Station:
             title = "КАЛИБРАЦИЯ" if self.s.calibration else self.s.registration
             self.display.show(title, f"{self.liters(self.s.pulses):.2f} L")
         elif now >= self._msg_until:
-            self.msg_code = None
+            # докато помпата почива – съобщението стои на дисплея с обратния брояч
+            self.msg_code = "pump_rest" if self.duty.locked_for(now) > 0 else None
             self._idle_screen()
 
     # ------------------------------------------------------------ състояние за централата
@@ -454,6 +463,8 @@ class Station:
             "sw": VERSION, "state": self.state.value, "cards": self.store.card_count(),
             "outbox": self.store.pending_count(), "uncommanded_pulses": self.uncommanded_pulses,
             "pump_on_time_s": round(self.duty.on_time(now)), "pump_rest_s": round(self.duty.locked_for(now)),
+            "pump_work_left_s": round(self.duty.work_left(now)),
+            "duty_max_on_s": round(self.cfg.duty.max_on_s), "duty_min_off_s": round(self.cfg.duty.min_off_s),
             "recent_rejects": list(self.recent_rejects)[-5:],
             "pulses_per_liter": round(self.k, 4), "calibration_id": self.calibration_id,
             "io": self.io_status(),
@@ -472,6 +483,7 @@ class Station:
             "state": self.state.value,
             "msg": self.msg_code, "last_liters": self.last_liters,
             "pump_rest_min": math.ceil(self.duty.locked_for(now) / 60), "flow_timeout_s": flow_left,
+            "pump_rest_s": math.ceil(self.duty.locked_for(now)), "pump_work_left_s": math.ceil(self.duty.work_left(now)),
             "registration": s.registration if s else "",
             "liters": round(self.liters(s.pulses), 2) if s else 0.0,
             "calibration": bool(s and s.calibration) or c is not None,

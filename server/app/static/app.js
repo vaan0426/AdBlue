@@ -521,7 +521,7 @@ function deviceIssues(r) {
   if (s.uncommanded_pulses) out.push(["поток без карта", "warn"]);
   if (p.low_now) out.push(["ниско напрежение", "bad"]); else if (p.low_seen) out.push(["имало е спад на напрежението", "warn"]);
   if (n.available && n.modem) { const m = modemState(n.modem); if (m[1] !== "ok") out.push([`4G: ${m[0]}`, "warn"]); }
-  if (s.pump_rest_s > 0) out.push([`помпата почива (${Math.ceil(s.pump_rest_s / 60)} мин)`, "warn"]);
+  if (s.pump_rest_s > 0 && Date.now() < new Date(r.last_seen_at).getTime() + s.pump_rest_s * 1000) out.push(["помпата почива", "warn"]);
   if (!r.cards_up_to_date) out.push(["картите чакат обновяване", "warn"]);
   return out;
 }
@@ -541,6 +541,7 @@ function deviceDetails(r) {
     td.append(line("Релета на помпата", !rel.length ? tag("не се четат", "bad") : relayFault(io) ? tag("не съвпадат с командата", "bad") : rel.some(Boolean) ? tag("включени", "warn") : tag("изключени", "ok"),
       rel.map((x, i) => `${["Реле 1 (фаза)", "Реле 2 (нула)"][i] || `Реле ${i + 1}`}: ${x ? "ВКЛ" : "ИЗКЛ"}`).concat(
         `последно включени: ${fmtWhen(io.pump_on_at)}`, `изключени: ${fmtWhen(io.pump_off_at)}`).join(" · ")));
+    td.append(dutyLine(r, tag, line));
     td.append(line("Захранване", p.low_now === undefined ? tag("няма данни", "") : p.low_now ? tag("ниско напрежение", "bad") : p.low_seen ? tag("имало е спад", "warn") : tag("нормално", "ok"),
       [p.uptime_s === undefined ? "" : `контролерът работи от ${fmtSpan(p.uptime_s)}`,
         p.last_loss ? `последен спрян ток: ${fmtWhen(p.last_loss)}` : "няма записано спиране на тока"].filter(Boolean).join(" · ")));
@@ -552,6 +553,34 @@ function deviceDetails(r) {
     el("div", { className: "summary" }, `${online ? "Състояние към" : "Няма връзка. Последно известно към"} ${fmtWhen(r.last_seen_at)} · версия ${r.sw_version || "—"}`));
   return el("tr", { className: "io-row", id: `dev-${r.id}` }, td);
 }
+
+// Защита на помпата (работа/почивка) с обратен брояч. Колонката праща остатъка към момента на синхронизацията;
+// браузърът го отброява всяка секунда (почивката тече винаги, работата – само докато помпата е включена).
+const fmtClock = (sec) => { sec = Math.max(0, Math.ceil(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; };
+function dutyLine(r, tag, line) {
+  const s = r.status, online = isOnline(r);
+  if (s.pump_work_left_s === undefined) return line("Защита на помпата", tag("няма данни", ""), "колонката е със стара версия");
+  const at = new Date(r.last_seen_at).getTime();
+  const limits = `${Math.round(s.duty_max_on_s / 60)} мин работа / ${Math.round(s.duty_min_off_s / 60)} мин почивка`;
+  const clock = el("strong", { className: "countdown" });
+  if (s.pump_rest_s > 0) {
+    clock.dataset.until = at + s.pump_rest_s * 1000;
+    clock.dataset.prefix = "почива още ";
+    clock.dataset.done = "почивката свърши";
+    return line("Защита на помпата", tag("почива", "warn"), el("span", {}, clock, ` · ${limits}`));
+  }
+  const running = online && s.io?.pump_expected;
+  if (running) { clock.dataset.until = at + s.pump_work_left_s * 1000; clock.dataset.prefix = "спира за почивка след "; clock.dataset.done = "спира за почивка"; }
+  else clock.textContent = `може да работи още ${fmtClock(s.pump_work_left_s)}`;
+  return line("Защита на помпата", tag(running ? "работи" : "готова", "ok"), el("span", {}, clock, ` · ${limits}`));
+}
+function tickCountdowns() {
+  for (const c of $$(".countdown[data-until]")) {
+    const left = (+c.dataset.until - Date.now()) / 1000;
+    c.textContent = left > 0 ? c.dataset.prefix + fmtClock(left) : c.dataset.done;
+  }
+}
+setInterval(tickCountdowns, 1000);
 
 function deviceRow(r) {
   const open = OPEN_DEVICES.has(r.id), issues = deviceIssues(r), n = r.status.net || {}, online = isOnline(r);
