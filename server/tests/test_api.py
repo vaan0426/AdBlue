@@ -552,3 +552,28 @@ def test_device_backup_and_restore(client, device):
     assert d["backups"][0]["pulses_per_liter"] == 93.9 and d["last"]["ok"] and d["last"]["restart"]
     login(client, "viewer", "viewer-pass-123")
     assert client.post(f"{base}/restore", json={"backup_id": bk[1]["id"]}).status_code == 403
+
+
+def test_dashboard(client, device):
+    login(client)
+    add_card(client, "0001193046", "CB7171CO", "Транспрес Грийн")
+    add_card(client, "0001000002", "CB8383OM", "Транспрес Деливъри")
+    device(transactions=[
+        tx("0001193046", 10, "2026-12-17T09:00:00+02:00"),   # днес (четвъртък)
+        tx("0001000002", 5, "2026-12-17T23:30:00+02:00"),    # днес по българско време
+        tx("0001193046", 7, "2026-12-14T08:00:00+02:00"),    # понеделник – същата седмица
+        tx("0001193046", 3, "2026-12-01T08:00:00+02:00"),    # същия месец, друга седмица
+        tx("0001193046", 50, "2026-11-30T08:00:00+02:00"),   # предишния месец – не се брои
+    ])
+    d = client.get("/api/admin/dashboard", params={"day": "2026-12-17"}).json()
+    assert d["date"] == "2026-12-17"
+    assert d["today"]["liters"] == 15 and d["today"]["fills"] == 2
+    assert {c["company"]: c["liters"] for c in d["today"]["by_company"]} == {"Транспрес Грийн": 10, "Транспрес Деливъри": 5}
+    assert d["week"]["from"] == "2026-12-14" and d["week"]["to"] == "2026-12-20"
+    assert [x["liters"] for x in d["week"]["days"]] == [7, 0, 0, 15, 0, 0, 0]
+    assert d["week"]["days"][3]["by_company"] == {"Транспрес Грийн": 10, "Транспрес Деливъри": 5}
+    assert d["week"]["days"][4]["future"] is True and d["week"]["liters"] == 22
+    assert len(d["month"]["days"]) == 31 and d["month"]["liters"] == 25
+    assert d["month"]["by_company"][0] == {"company": "Транспрес Грийн", "fills": 3, "vehicles": 1, "liters": 20}
+    g = client.get("/api/admin/dashboard", params={"day": "2026-12-17", "company": "Транспрес Деливъри"}).json()
+    assert g["month"]["liters"] == 5

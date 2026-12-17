@@ -51,12 +51,13 @@ $("#logout").addEventListener("click", async () => { await api("/api/admin/logou
 
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
   $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
-  for (const t of ["tx", "reports", "cards", "devices", "events", "api", "users"]) $(`#tab-${t}`).hidden = t !== b.dataset.tab;
-  ({ tx: loadTx, reports: loadReport, cards: loadCards, devices: loadDevices, events: loadEvents, api: loadApi, users: loadUsers })[b.dataset.tab]();
+  for (const t of ["home", "tx", "reports", "cards", "devices", "events", "api", "users"]) $(`#tab-${t}`).hidden = t !== b.dataset.tab;
+  ({ home: loadHome, tx: loadTx, reports: loadReport, cards: loadCards, devices: loadDevices, events: loadEvents, api: loadApi, users: loadUsers })[b.dataset.tab]();
 }));
 
 async function loadCompanies() {
   const list = await api("/api/admin/companies");
+  COMPANIES = list;
   for (const sel of $$(".company-select")) {
     const cur = sel.value;
     sel.replaceChildren(el("option", { value: "" }, "всички"), ...list.map((c) => el("option", { value: c }, c)));
@@ -74,15 +75,123 @@ async function loadTx() {
   const d = await api("/api/admin/transactions?" + p);
   if (my !== txSeq) return;
   $("#tx-summary").textContent = `${d.total_count} зареждания · ${fmtL(d.total_liters)} L` + (d.rows.length < d.total_count ? ` (показани последните ${d.rows.length})` : "");
-  $("#tx-body").replaceChildren(...(d.rows.length ? d.rows.map((r) => el("tr", {},
-    el("td", {}, fmtDT(r.started_at)), el("td", {}, r.registration), el("td", { className: "num" }, fmtL(r.liters)),
+  $("#tx-body").replaceChildren(...(d.rows.length ? d.rows.map((r) => txTr(r, fmtDT(r.started_at)))
+    : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма зареждания за избрания период."))]));
+}
+function txTr(r, when) {
+  return el("tr", {},
+    el("td", {}, when), el("td", {}, r.registration), el("td", { className: "num" }, fmtL(r.liters)),
     el("td", { className: "mono" }, r.card_number), el("td", {}, r.site), el("td", {}, r.company),
     el("td", {}, ...r.flags.map((f) => el("span", { className: "tag " + (FLAG_LABELS[f]?.[1] || "warn") }, FLAG_LABELS[f]?.[0] || f)),
-      ...(r.liters === 0 ? [el("span", { className: "tag warn" }, "0 L")] : [])),
-  )) : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Няма зареждания за избрания период."))]));
+      ...(r.liters === 0 ? [el("span", { className: "tag warn" }, "0 L")] : [])));
 }
 $("#tx-filter").addEventListener("submit", (e) => { e.preventDefault(); loadTx(); });
 
+// ---------------------------------------------------------------- начало (табло)
+// Цветът следва фирмата (поредността ѝ в списъка с фирми), не мястото ѝ по литри – при филтър не се пребоядисва.
+let COMPANIES = [], homeSeq = 0;
+const NO_COMPANY = "(без фирма)";
+const companyColor = (name) => {
+  const i = COMPANIES.indexOf(name);
+  return name === NO_COMPANY || i < 0 ? "var(--series-none)" : `var(--series-${(i % 8) + 1})`;
+};
+const fmtL1 = (n) => n.toLocaleString("bg-BG", { minimumFractionDigits: 0, maximumFractionDigits: 1 });
+const fmtDay = (iso) => { const [, m, d] = iso.split("-"); return `${d}.${m}`; };
+const sortedCompanies = (names) => [...names].sort((a, b) => companyColor(a) === "var(--series-none)" ? 1 : COMPANIES.indexOf(a) - COMPANIES.indexOf(b));
+
+function companySub(list) {
+  if (!list.length) return "няма зареждания";
+  return list.map((c) => `${c.company}: ${fmtL1(c.liters)} L`).join(" · ");
+}
+
+function legend(names) {
+  return names.map((n) => el("span", { className: "legend-item" }, el("i", { className: "swatch", style: `background:${companyColor(n)}` }), n));
+}
+
+function showTip(ev, d) {
+  const tip = $("#viz-tip");
+  const names = sortedCompanies(Object.keys(d.by_company));
+  tip.replaceChildren(
+    el("strong", {}, `${d.weekday} ${fmtDay(d.day)}`),
+    ...names.map((n) => el("div", { className: "tip-row" }, el("i", { className: "swatch", style: `background:${companyColor(n)}` }),
+      el("span", {}, n), el("b", {}, fmtL1(d.by_company[n]) + " L"))),
+    el("div", { className: "tip-total" }, `Общо ${fmtL1(d.liters)} L · ${d.fills} зареждания`));
+  tip.hidden = false;
+  const r = ev.currentTarget.getBoundingClientRect();
+  const x = Math.min(window.innerWidth - tip.offsetWidth - 8, Math.max(8, r.left + r.width / 2 - tip.offsetWidth / 2));
+  tip.style.left = x + window.scrollX + "px";
+  tip.style.top = r.top + window.scrollY - tip.offsetHeight - 8 + "px";
+}
+const hideTip = () => { $("#viz-tip").hidden = true; };
+
+// Колони по дни, натрупани по фирми. dense: без число над всяка колона (само над най-голямата).
+function barChart(box, days, dense) {
+  const max = Math.max(1, ...days.map((d) => d.liters));
+  const best = days.reduce((a, d) => (d.liters > a.liters ? d : a), days[0]);
+  box.replaceChildren(...days.map((d) => {
+    const names = sortedCompanies(Object.keys(d.by_company)).reverse();  // първата фирма най-долу
+    const stack = el("div", { className: "stack", style: `height:${(d.liters / max) * 100}%` },
+      ...names.filter((n) => d.by_company[n] > 0).map((n) => el("div", { className: "seg", style: `flex:${d.by_company[n]};background:${companyColor(n)}` })));
+    const showVal = d.liters > 0 && (!dense || d === best);
+    const col = el("div", { className: "col" + (d.future ? " future" : "") + (d.day === HOME_TODAY ? " today" : ""), tabIndex: 0 },
+      el("span", { className: "val" }, showVal ? fmtL1(d.liters) : ""),
+      el("div", { className: "plot" }, stack),
+      el("span", { className: "day" }, dense ? String(+d.day.slice(8)) : d.weekday),
+      dense ? "" : el("span", { className: "date" }, fmtDay(d.day)));
+    col.setAttribute("aria-label", `${d.weekday} ${fmtDay(d.day)}: ${fmtL1(d.liters)} литра`);
+    col.addEventListener("mouseenter", (e) => showTip(e, d));
+    col.addEventListener("focus", (e) => showTip(e, d));
+    col.addEventListener("mouseleave", hideTip);
+    col.addEventListener("blur", hideTip);
+    return col;
+  }));
+}
+
+function companyTable(p) {
+  if (!p.by_company.length) return el("p", { className: "empty" }, "Няма зареждания този месец.");
+  const max = Math.max(...p.by_company.map((c) => c.liters), 1);
+  return el("table", { className: "company-table" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Фирма"), el("th", { className: "num" }, "Литри"), el("th", {}, "Дял"),
+      el("th", { className: "num" }, "Зареждания"), el("th", { className: "num" }, "МПС"))),
+    el("tbody", {}, ...p.by_company.map((c) => el("tr", {},
+      el("td", {}, el("i", { className: "swatch", style: `background:${companyColor(c.company)}` }), c.company),
+      el("td", { className: "num" }, fmtL1(c.liters)),
+      el("td", { className: "share" }, el("span", { className: "share-bar", style: `width:${(c.liters / max) * 100}%;background:${companyColor(c.company)}` }),
+        el("span", { className: "share-pct" }, p.liters ? Math.round((c.liters / p.liters) * 100) + "%" : "")),
+      el("td", { className: "num" }, String(c.fills)), el("td", { className: "num" }, String(c.vehicles))))),
+    el("tfoot", {}, el("tr", {}, el("th", {}, "Общо"), el("th", { className: "num" }, fmtL1(p.liters)), el("th", {}),
+      el("th", { className: "num" }, String(p.fills)), el("th", {}))));
+}
+
+let HOME_TODAY = "";
+const MONTHS = ["януари", "февруари", "март", "април", "май", "юни", "юли", "август", "септември", "октомври", "ноември", "декември"];
+async function loadHome() {
+  const my = ++homeSeq;
+  const p = params($("#home-filter"));
+  const d = await api("/api/admin/dashboard?" + p);
+  HOME_TODAY = d.date;
+  const tp = new URLSearchParams(p); tp.set("date_from", d.date); tp.set("date_to", d.date);
+  const t = await api("/api/admin/transactions?" + tp);
+  if (my !== homeSeq) return;
+  const month = MONTHS[+d.date.slice(5, 7) - 1];
+  $("#kpi-today").textContent = `${fmtL1(d.today.liters)} L`;
+  $("#kpi-today-sub").textContent = `${d.today.fills} зареждания · ${companySub(d.today.by_company)}`;
+  $("#kpi-week").textContent = `${fmtL1(d.week.liters)} L`;
+  $("#kpi-week-sub").textContent = `${fmtDay(d.week.from)}–${fmtDay(d.week.to)} · ${d.week.fills} зареждания · ${companySub(d.week.by_company)}`;
+  $("#kpi-month").textContent = `${fmtL1(d.month.liters)} L`;
+  $("#kpi-month-sub").textContent = `${month} · ${d.month.fills} зареждания · ${companySub(d.month.by_company)}`;
+  $("#week-title").textContent = `Седмицата по дни (${fmtDay(d.week.from)}–${fmtDay(d.week.to)}), литри`;
+  $("#month-title").textContent = `${month[0].toUpperCase() + month.slice(1)} по фирми`;
+  $("#mdays-title").textContent = `${month[0].toUpperCase() + month.slice(1)} по дни, литри`;
+  const names = sortedCompanies(new Set([...d.week.by_company, ...d.month.by_company].map((c) => c.company)));
+  $("#week-legend").replaceChildren(...legend(names));
+  barChart($("#week-chart"), d.week.days, false);
+  barChart($("#month-chart"), d.month.days, true);
+  $("#month-companies").replaceChildren(companyTable(d.month));
+  $("#today-summary").textContent = `${t.total_count} зареждания · ${fmtL1(t.total_liters)} L`;
+  $("#today-body").replaceChildren(...(t.rows.length ? t.rows.map((r) => txTr(r, new Date(r.started_at).toLocaleTimeString("bg-BG", { timeZone: "Europe/Sofia", hour: "2-digit", minute: "2-digit" })))
+    : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Днес още няма зареждания."))]));
+}
 // ---------------------------------------------------------------- справки
 async function loadReport() {
   const sel = $("#rep-kind");
@@ -112,6 +221,7 @@ function liveSearch(form, load) {
   form.querySelector(".searchbar").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load().catch(() => {}), 350); });
   form.querySelectorAll("select:not(#rep-kind), input[type=date]").forEach((e) => e.addEventListener("change", () => load().catch(() => {})));
 }
+liveSearch($("#home-filter"), loadHome);
 liveSearch($("#tx-filter"), loadTx);
 liveSearch($("#rep-filter"), loadReport);
 
@@ -584,7 +694,7 @@ $("#pw-form").addEventListener("submit", async (ev) => {
 // Самообновяване на отворения раздел на всеки 30 s. Пропуска, ако разделът е скрит, има отворен прозорец
 // (редакция на карта) или в момента се пише в поле – да не се губи въведеното.
 const REFRESH_MS = 30000;
-const LOADERS = { tx: () => loadTx(), reports: () => loadReport(), cards: () => loadCards(), devices: () => loadDevices(), events: () => loadEvents() };
+const LOADERS = { home: () => loadHome(), tx: () => loadTx(), reports: () => loadReport(), cards: () => loadCards(), devices: () => loadDevices(), events: () => loadEvents() };
 function markRefreshed() {
   $("#refreshed").textContent = "обновено " + new Date().toLocaleTimeString("bg-BG", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
@@ -602,7 +712,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) auto
 async function start() {
   showApp();
   await loadCompanies();
-  await loadTx();
+  await loadHome();
   markRefreshed();
 }
 

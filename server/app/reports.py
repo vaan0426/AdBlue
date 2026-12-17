@@ -124,3 +124,44 @@ def build(conn: Connection, kind: str, date_from: date | None, date_to: date | N
     return {"kind": kind, "title": KINDS[kind], "columns": [{"key": k, "label": l} for k, l in COLUMNS[kind]],
             "rows": out, "totals": {"fills": len(rows), "liters": total_ml / 1000,
                                     "zero_fills": sum(1 for r in rows if r.volume_ml == 0)}}
+
+
+WEEKDAYS = ["пон", "вт", "ср", "чет", "пет", "съб", "нед"]
+
+
+def dashboard(conn: Connection, today: date, company: str = "", q: str = "",
+              tz: ZoneInfo = ZoneInfo("Europe/Sofia")) -> dict:
+    """Начален панел: днес, текущата седмица (пон–нед) по дни и текущият месец по дни – всичко разбито по фирми."""
+    week_start = today - timedelta(days=today.weekday())
+    month_start = today.replace(day=1)
+    next_month = (month_start + timedelta(days=32)).replace(day=1)
+    first = min(week_start, month_start)
+    last = max(week_start + timedelta(days=6), next_month - timedelta(days=1))
+    rows = _fetch(conn, *period_bounds(first, last, tz), company, q)
+
+    per_day: dict[date, dict] = defaultdict(lambda: defaultdict(lambda: {"fills": 0, "ml": 0, "vehicles": set()}))
+    for r in rows:
+        a = per_day[db.as_utc(r.started_at).astimezone(tz).date()][r.company_name or "(без фирма)"]
+        a["fills"] += 1; a["ml"] += r.volume_ml; a["vehicles"].add(r.registration)
+
+    def day_row(d: date) -> dict:
+        comp = per_day.get(d, {})
+        return {"day": d.isoformat(), "weekday": WEEKDAYS[d.weekday()], "future": d > today,
+                "by_company": {n: a["ml"] / 1000 for n, a in comp.items()},
+                "fills": sum(a["fills"] for a in comp.values()),
+                "liters": sum(a["ml"] for a in comp.values()) / 1000}
+
+    def period(days: list[date]) -> dict:
+        g = defaultdict(lambda: {"fills": 0, "ml": 0, "vehicles": set()})
+        for d in days:
+            for n, a in per_day.get(d, {}).items():
+                b = g[n]; b["fills"] += a["fills"]; b["ml"] += a["ml"]; b["vehicles"] |= a["vehicles"]
+        comps = [{"company": n, "fills": a["fills"], "vehicles": len(a["vehicles"]), "liters": a["ml"] / 1000}
+                 for n, a in sorted(g.items(), key=lambda kv: -kv[1]["ml"])]
+        return {"from": days[0].isoformat(), "to": days[-1].isoformat(),
+                "fills": sum(c["fills"] for c in comps), "liters": sum(c["liters"] for c in comps),
+                "by_company": comps, "days": [day_row(d) for d in days]}
+
+    week = [week_start + timedelta(days=i) for i in range(7)]
+    month = [month_start + timedelta(days=i) for i in range((next_month - month_start).days)]
+    return {"today": period([today]), "week": period(week), "month": period(month)}

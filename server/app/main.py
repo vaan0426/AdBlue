@@ -390,6 +390,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except KeyError:
             raise HTTPException(404, f"няма справка '{kind}'; налични: {', '.join(reports.KINDS)}")
 
+    @app.get("/api/admin/dashboard")
+    def admin_dashboard(company: str = "", q: str = "", day: date | None = None,
+                        user: dict = Depends(current_user)):
+        """Начален панел: днес, седмицата и месецът по дни и по фирми (без калибровъчни наливания)."""
+        today = day or datetime.now(tz).date()
+        with engine.connect() as c:
+            return {"date": today.isoformat(), **reports.dashboard(c, today, company, q, tz)}
+
     @app.get("/api/admin/reports")
     def list_reports(user: dict = Depends(current_user)):
         return [{"kind": k, "title": v} for k, v in reports.KINDS.items()]

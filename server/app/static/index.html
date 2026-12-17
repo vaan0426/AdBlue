@@ -24,7 +24,8 @@
   <header class="top">
     <span class="brand"><span class="brand-band small"><img src="/static/transpress-logo.png" alt="Транспрес"></span><strong>AdBlue Централа</strong></span>
     <nav>
-      <button data-tab="tx" class="tab active">Зареждания</button>
+      <button data-tab="home" class="tab active">Начало</button>
+      <button data-tab="tx" class="tab">Зареждания</button>
       <button data-tab="reports" class="tab">Справки</button>
       <button data-tab="cards" class="tab">Карти</button>
       <button data-tab="devices" class="tab admin-only">Колонки</button>
@@ -36,7 +37,31 @@
   </header>
 
   <main>
-    <section id="tab-tx">
+    <section id="tab-home">
+      <form id="home-filter" class="filters">
+        <input type="search" name="q" class="searchbar" placeholder="🔍 Търсене: рег. №, карта или фирма…" autocomplete="off">
+        <label>Фирма <select name="company" class="company-select"><option value="">всички</option></select></label>
+      </form>
+      <div class="kpis">
+        <div class="kpi"><span class="kpi-label">Днес</span><span id="kpi-today" class="kpi-value">—</span><span id="kpi-today-sub" class="kpi-sub"></span></div>
+        <div class="kpi"><span class="kpi-label">Тази седмица</span><span id="kpi-week" class="kpi-value">—</span><span id="kpi-week-sub" class="kpi-sub"></span></div>
+        <div class="kpi"><span class="kpi-label">Този месец</span><span id="kpi-month" class="kpi-value">—</span><span id="kpi-month-sub" class="kpi-sub"></span></div>
+      </div>
+      <div class="viz-grid">
+        <section class="panel"><h2 id="week-title">Седмицата по дни</h2><div id="week-legend" class="legend"></div><div id="week-chart" class="bars"></div></section>
+        <section class="panel"><h2 id="month-title">Месецът по фирми</h2><div id="month-companies"></div></section>
+      </div>
+      <section class="panel"><h2 id="mdays-title">Месецът по дни</h2><div id="month-chart" class="bars dense"></div></section>
+      <section class="panel"><h2>Зареждания днес <span id="today-summary" class="summary"></span></h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Час</th><th>Регистрационен номер</th><th class="num">Литри</th><th>Номер карта</th><th>Обект</th><th>Фирма</th><th>Бележки</th></tr></thead>
+          <tbody id="today-body"></tbody>
+        </table></div>
+      </section>
+      <div id="viz-tip" class="viz-tip" hidden></div>
+    </section>
+
+    <section id="tab-tx" hidden>
       <form id="tx-filter" class="filters">
         <input type="search" name="q" class="searchbar" placeholder="🔍 Търсене: рег. №, карта или фирма…" autocomplete="off">
         <label>От <input type="date" name="date_from"></label>
