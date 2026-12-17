@@ -112,7 +112,7 @@ function showTip(ev, d) {
   const tip = $("#viz-tip");
   const names = sortedCompanies(Object.keys(d.by_company));
   tip.replaceChildren(
-    el("strong", {}, `${d.weekday} ${fmtDay(d.day)}`),
+    el("strong", {}, barLabel(d)),
     ...names.map((n) => el("div", { className: "tip-row" }, el("i", { className: "swatch", style: `background:${companyColor(n)}` }),
       el("span", {}, n), el("b", {}, fmtL1(d.by_company[n]) + " L"))),
     el("div", { className: "tip-total" }, `Общо ${fmtL1(d.liters)} L · ${d.fills} зареждания`));
@@ -122,6 +122,7 @@ function showTip(ev, d) {
   tip.style.left = x + window.scrollX + "px";
   tip.style.top = r.top + window.scrollY - tip.offsetHeight - 8 + "px";
 }
+const barLabel = (d) => d.unit === "month" ? d.weekday : `${d.weekday} ${fmtDate(d.day)}`;
 const hideTip = () => { $("#viz-tip").hidden = true; };
 
 // Колони по дни, натрупани по фирми. dense: без число над всяка колона (само над най-голямата).
@@ -136,9 +137,9 @@ function barChart(box, days, dense) {
     const col = el("div", { className: "col" + (d.future ? " future" : "") + (d.day === HOME_TODAY ? " today" : ""), tabIndex: 0 },
       el("span", { className: "val" }, showVal ? fmtL1(d.liters) : ""),
       el("div", { className: "plot" }, stack),
-      el("span", { className: "day" }, dense ? String(+d.day.slice(8)) : d.weekday),
-      dense ? "" : el("span", { className: "date" }, fmtDay(d.day)));
-    col.setAttribute("aria-label", `${d.weekday} ${fmtDay(d.day)}: ${fmtL1(d.liters)} литра`);
+      el("span", { className: "day" }, d.unit === "month" ? d.weekday.slice(0, 3) : dense ? String(+d.day.slice(8)) : d.weekday),
+      dense || d.unit === "month" ? "" : el("span", { className: "date" }, fmtDay(d.day)));
+    col.setAttribute("aria-label", `${barLabel(d)}: ${fmtL1(d.liters)} литра`);
     col.addEventListener("mouseenter", (e) => showTip(e, d));
     col.addEventListener("focus", (e) => showTip(e, d));
     col.addEventListener("mouseleave", hideTip);
@@ -147,8 +148,8 @@ function barChart(box, days, dense) {
   }));
 }
 
-function companyTable(p) {
-  if (!p.by_company.length) return el("p", { className: "empty" }, "Няма зареждания този месец.");
+function companyTable(p, emptyText) {
+  if (!p.by_company.length) return el("p", { className: "empty" }, emptyText);
   const max = Math.max(...p.by_company.map((c) => c.liters), 1);
   return el("table", { className: "company-table" },
     el("thead", {}, el("tr", {}, el("th", {}, "Фирма"), el("th", { className: "num" }, "Литри"), el("th", {}, "Дял"),
@@ -165,33 +166,96 @@ function companyTable(p) {
 
 let HOME_TODAY = "";
 const MONTHS = ["януари", "февруари", "март", "април", "май", "юни", "юли", "август", "септември", "октомври", "ноември", "декември"];
+const cap = (x) => x[0].toUpperCase() + x.slice(1);
+const sofiaToday = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Sofia" });
+const isoAdd = (iso, days) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+const fmtDate = (iso) => `${fmtDay(iso)}.${iso.slice(0, 4)}`;
+
+// Избраният период → [от, до] (ISO дати по българско време); null = обичайният изглед днес/седмица/месец.
+function periodRange(v, today) {
+  const y = +today.slice(0, 4), m = +today.slice(5, 7);
+  const wd = (new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7;  // 0 = понеделник
+  const pad = (n) => String(n).padStart(2, "0");
+  switch (v) {
+    case "yesterday": return [isoAdd(today, -1), isoAdd(today, -1)];
+    case "last-week": return [isoAdd(today, -wd - 7), isoAdd(today, -wd - 1)];
+    case "last-month": { const first = m === 1 ? `${y - 1}-12-01` : `${y}-${pad(m - 1)}-01`; return [first, isoAdd(`${y}-${pad(m)}-01`, -1)]; }
+    case "7d": return [isoAdd(today, -6), today];
+    case "30d": return [isoAdd(today, -29), today];
+    case "year": return [`${y}-01-01`, today];
+    case "last-year": return [`${y - 1}-01-01`, `${y - 1}-12-31`];
+    case "custom": {
+      const f = $("#home-filter [name=date_from]").value, t = $("#home-filter [name=date_to]").value;
+      return f && t ? [f, t] : f ? [f, today] : t ? [t, t] : null;
+    }
+    default: return null;
+  }
+}
+
+$("#home-period").addEventListener("change", () => {
+  const custom = $("#home-period").value === "custom";
+  $$(".home-custom").forEach((e) => (e.hidden = !custom));
+  if (custom && !$("#home-filter [name=date_from]").value) {
+    $("#home-filter [name=date_from]").value = isoAdd(sofiaToday(), -13);
+    $("#home-filter [name=date_to]").value = sofiaToday();
+  }
+  loadHome().catch(() => {});
+});
+
+const whenTime = (iso) => new Date(iso).toLocaleTimeString("bg-BG", { timeZone: "Europe/Sofia", hour: "2-digit", minute: "2-digit" });
+
 async function loadHome() {
   const my = ++homeSeq;
-  const p = params($("#home-filter"));
+  const form = $("#home-filter");
+  const p = new URLSearchParams();
+  for (const k of ["q", "company"]) { const v = form.elements[k].value; if (v) p.set(k, v); }
+  const range = periodRange($("#home-period").value, HOME_TODAY || sofiaToday());
+  if (range) { p.set("date_from", range[0]); p.set("date_to", range[1]); }
   const d = await api("/api/admin/dashboard?" + p);
   HOME_TODAY = d.date;
-  const tp = new URLSearchParams(p); tp.set("date_from", d.date); tp.set("date_to", d.date);
+  const tp = new URLSearchParams(p);
+  if (!range) { tp.set("date_from", d.date); tp.set("date_to", d.date); }
   const t = await api("/api/admin/transactions?" + tp);
   if (my !== homeSeq) return;
   const month = MONTHS[+d.date.slice(5, 7) - 1];
-  $("#kpi-today").textContent = `${fmtL1(d.today.liters)} L`;
-  $("#kpi-today-sub").textContent = `${d.today.fills} зареждания · ${companySub(d.today.by_company)}`;
-  $("#kpi-week").textContent = `${fmtL1(d.week.liters)} L`;
-  $("#kpi-week-sub").textContent = `${fmtDay(d.week.from)}–${fmtDay(d.week.to)} · ${d.week.fills} зареждания · ${companySub(d.week.by_company)}`;
-  $("#kpi-month").textContent = `${fmtL1(d.month.liters)} L`;
-  $("#kpi-month-sub").textContent = `${month} · ${d.month.fills} зареждания · ${companySub(d.month.by_company)}`;
-  $("#week-title").textContent = `Седмицата по дни (${fmtDay(d.week.from)}–${fmtDay(d.week.to)}), литри`;
-  $("#month-title").textContent = `${month[0].toUpperCase() + month.slice(1)} по фирми`;
-  $("#mdays-title").textContent = `${month[0].toUpperCase() + month.slice(1)} по дни, литри`;
-  const names = sortedCompanies(new Set([...d.week.by_company, ...d.month.by_company].map((c) => c.company)));
-  $("#week-legend").replaceChildren(...legend(names));
-  barChart($("#week-chart"), d.week.days, false);
-  barChart($("#month-chart"), d.month.days, true);
-  $("#month-companies").replaceChildren(companyTable(d.month));
-  $("#today-summary").textContent = `${t.total_count} зареждания · ${fmtL1(t.total_liters)} L`;
-  $("#today-body").replaceChildren(...(t.rows.length ? t.rows.map((r) => txTr(r, new Date(r.started_at).toLocaleTimeString("bg-BG", { timeZone: "Europe/Sofia", hour: "2-digit", minute: "2-digit" })))
-    : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, "Днес още няма зареждания."))]));
+  const kpi = (k, label, value, sub) => { $(`#kpi-${k}-label`).textContent = label; $(`#kpi-${k}`).textContent = value; $(`#kpi-${k}-sub`).textContent = sub; };
+  $("#mdays-panel").hidden = !!range;
+
+  if (!range) {
+    kpi("today", "Днес", `${fmtL1(d.today.liters)} L`, `${d.today.fills} зареждания · ${companySub(d.today.by_company)}`);
+    kpi("week", "Тази седмица", `${fmtL1(d.week.liters)} L`, `${fmtDay(d.week.from)}–${fmtDay(d.week.to)} · ${d.week.fills} зареждания · ${companySub(d.week.by_company)}`);
+    kpi("month", "Този месец", `${fmtL1(d.month.liters)} L`, `${month} · ${d.month.fills} зареждания · ${companySub(d.month.by_company)}`);
+    $("#week-title").textContent = `Седмицата по дни (${fmtDay(d.week.from)}–${fmtDay(d.week.to)}), литри`;
+    $("#month-title").textContent = `${cap(month)} по фирми`;
+    $("#mdays-title").textContent = `${cap(month)} по дни, литри`;
+    $("#week-legend").replaceChildren(...legend(sortedCompanies(new Set([...d.week.by_company, ...d.month.by_company].map((c) => c.company)))));
+    barChart($("#week-chart"), d.week.days, false);
+    barChart($("#month-chart"), d.month.days, true);
+    $("#month-companies").replaceChildren(companyTable(d.month, "Няма зареждания този месец."));
+    $("#today-title").textContent = "Зареждания днес";
+    $("#today-when").textContent = "Час";
+  } else {
+    const r = d.range;
+    const span = r.from === r.to ? fmtDate(r.from) : `${fmtDate(r.from)} – ${fmtDate(r.to)}`;
+    const label = $("#home-period").selectedOptions[0].textContent.replace("…", "");
+    const elapsed = Math.max(1, Math.min(r.day_count, Math.round((new Date(d.date) - new Date(r.from)) / 864e5) + 1));
+    kpi("today", label, `${fmtL1(r.liters)} L`, `${span} · ${r.fills} зареждания · ${companySub(r.by_company)}`);
+    kpi("week", "Средно на ден", `${fmtL1(r.liters / elapsed)} L`, `за ${elapsed} ${elapsed === 1 ? "ден" : "дни"}` + (elapsed < r.day_count ? " (без бъдещите)" : ""));
+    kpi("month", "Средно на зареждане", r.fills ? `${fmtL1(r.liters / r.fills)} L` : "—",
+      `${r.by_company.reduce((a, c) => a + c.vehicles, 0)} МПС · ${r.fills} зареждания`);
+    $("#week-title").textContent = `${span} по ${r.unit === "month" ? "месеци" : "дни"}, литри`;
+    $("#month-title").textContent = "По фирми за периода";
+    $("#week-legend").replaceChildren(...legend(sortedCompanies(r.by_company.map((c) => c.company))));
+    barChart($("#week-chart"), r.days, r.days.length > 14);
+    $("#month-companies").replaceChildren(companyTable(r, "Няма зареждания за периода."));
+    $("#today-title").textContent = "Зареждания за периода";
+    $("#today-when").textContent = "Дата/час";
+  }
+  $("#today-summary").textContent = `${t.total_count} зареждания · ${fmtL1(t.total_liters)} L` + (t.rows.length < t.total_count ? ` (показани последните ${t.rows.length})` : "");
+  $("#today-body").replaceChildren(...(t.rows.length ? t.rows.map((x) => txTr(x, range ? fmtDT(x.started_at) : whenTime(x.started_at)))
+    : [el("tr", {}, el("td", { colSpan: 7, className: "empty" }, range ? "Няма зареждания за периода." : "Днес още няма зареждания."))]));
 }
+
 // ---------------------------------------------------------------- справки
 async function loadReport() {
   const sel = $("#rep-kind");

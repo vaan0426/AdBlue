@@ -40,21 +40,34 @@
     <section id="tab-home">
       <form id="home-filter" class="filters">
         <input type="search" name="q" class="searchbar" placeholder="🔍 Търсене: рег. №, карта или фирма…" autocomplete="off">
+        <label>Период <select id="home-period">
+          <option value="current">Днес · седмица · месец</option>
+          <option value="yesterday">Вчера</option>
+          <option value="last-week">Миналата седмица</option>
+          <option value="last-month">Миналия месец</option>
+          <option value="7d">Последните 7 дни</option>
+          <option value="30d">Последните 30 дни</option>
+          <option value="year">Тази година</option>
+          <option value="last-year">Миналата година</option>
+          <option value="custom">Друг период…</option>
+        </select></label>
+        <label class="home-custom" hidden>От <input type="date" name="date_from"></label>
+        <label class="home-custom" hidden>До <input type="date" name="date_to"></label>
         <label>Фирма <select name="company" class="company-select"><option value="">всички</option></select></label>
       </form>
       <div class="kpis">
-        <div class="kpi"><span class="kpi-label">Днес</span><span id="kpi-today" class="kpi-value">—</span><span id="kpi-today-sub" class="kpi-sub"></span></div>
-        <div class="kpi"><span class="kpi-label">Тази седмица</span><span id="kpi-week" class="kpi-value">—</span><span id="kpi-week-sub" class="kpi-sub"></span></div>
-        <div class="kpi"><span class="kpi-label">Този месец</span><span id="kpi-month" class="kpi-value">—</span><span id="kpi-month-sub" class="kpi-sub"></span></div>
+        <div class="kpi"><span id="kpi-today-label" class="kpi-label"></span><span id="kpi-today" class="kpi-value">—</span><span id="kpi-today-sub" class="kpi-sub"></span></div>
+        <div class="kpi"><span id="kpi-week-label" class="kpi-label"></span><span id="kpi-week" class="kpi-value">—</span><span id="kpi-week-sub" class="kpi-sub"></span></div>
+        <div class="kpi"><span id="kpi-month-label" class="kpi-label"></span><span id="kpi-month" class="kpi-value">—</span><span id="kpi-month-sub" class="kpi-sub"></span></div>
       </div>
       <div class="viz-grid">
         <section class="panel"><h2 id="week-title">Седмицата по дни</h2><div id="week-legend" class="legend"></div><div id="week-chart" class="bars"></div></section>
         <section class="panel"><h2 id="month-title">Месецът по фирми</h2><div id="month-companies"></div></section>
       </div>
-      <section class="panel"><h2 id="mdays-title">Месецът по дни</h2><div id="month-chart" class="bars dense"></div></section>
-      <section class="panel"><h2>Зареждания днес <span id="today-summary" class="summary"></span></h2>
+      <section id="mdays-panel" class="panel"><h2 id="mdays-title">Месецът по дни</h2><div id="month-chart" class="bars dense"></div></section>
+      <section class="panel"><h2><span id="today-title">Зареждания днес</span> <span id="today-summary" class="summary"></span></h2>
         <div class="table-wrap"><table>
-          <thead><tr><th>Час</th><th>Регистрационен номер</th><th class="num">Литри</th><th>Номер карта</th><th>Обект</th><th>Фирма</th><th>Бележки</th></tr></thead>
+          <thead><tr><th id="today-when">Час</th><th>Регистрационен номер</th><th class="num">Литри</th><th>Номер карта</th><th>Обект</th><th>Фирма</th><th>Бележки</th></tr></thead>
           <tbody id="today-body"></tbody>
         </table></div>
       </section>

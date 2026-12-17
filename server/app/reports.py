@@ -129,39 +129,58 @@ def build(conn: Connection, kind: str, date_from: date | None, date_to: date | N
 WEEKDAYS = ["пон", "вт", "ср", "чет", "пет", "съб", "нед"]
 
 
-def dashboard(conn: Connection, today: date, company: str = "", q: str = "",
-              tz: ZoneInfo = ZoneInfo("Europe/Sofia")) -> dict:
-    """Начален панел: днес, текущата седмица (пон–нед) по дни и текущият месец по дни – всичко разбито по фирми."""
-    week_start = today - timedelta(days=today.weekday())
-    month_start = today.replace(day=1)
-    next_month = (month_start + timedelta(days=32)).replace(day=1)
-    first = min(week_start, month_start)
-    last = max(week_start + timedelta(days=6), next_month - timedelta(days=1))
-    rows = _fetch(conn, *period_bounds(first, last, tz), company, q)
+MONTHS_SHORT = ["яну", "фев", "мар", "апр", "май", "юни", "юли", "авг", "сеп", "окт", "ное", "дек"]
+MAX_DAY_BARS = 62  # над толкова дни графиката е по месеци
 
+
+def _per_day(rows, tz: ZoneInfo) -> dict:
     per_day: dict[date, dict] = defaultdict(lambda: defaultdict(lambda: {"fills": 0, "ml": 0, "vehicles": set()}))
     for r in rows:
         a = per_day[db.as_utc(r.started_at).astimezone(tz).date()][r.company_name or "(без фирма)"]
         a["fills"] += 1; a["ml"] += r.volume_ml; a["vehicles"].add(r.registration)
+    return per_day
 
-    def day_row(d: date) -> dict:
-        comp = per_day.get(d, {})
-        return {"day": d.isoformat(), "weekday": WEEKDAYS[d.weekday()], "future": d > today,
-                "by_company": {n: a["ml"] / 1000 for n, a in comp.items()},
-                "fills": sum(a["fills"] for a in comp.values()),
-                "liters": sum(a["ml"] for a in comp.values()) / 1000}
 
-    def period(days: list[date]) -> dict:
-        g = defaultdict(lambda: {"fills": 0, "ml": 0, "vehicles": set()})
-        for d in days:
-            for n, a in per_day.get(d, {}).items():
-                b = g[n]; b["fills"] += a["fills"]; b["ml"] += a["ml"]; b["vehicles"] |= a["vehicles"]
-        comps = [{"company": n, "fills": a["fills"], "vehicles": len(a["vehicles"]), "liters": a["ml"] / 1000}
-                 for n, a in sorted(g.items(), key=lambda kv: -kv[1]["ml"])]
-        return {"from": days[0].isoformat(), "to": days[-1].isoformat(),
-                "fills": sum(c["fills"] for c in comps), "liters": sum(c["liters"] for c in comps),
-                "by_company": comps, "days": [day_row(d) for d in days]}
+def _period(per_day: dict, first: date, last: date, today: date) -> dict:
+    """Сбор за [first, last] по фирми + колони: по дни, а за дълъг период – по месеци."""
+    days = [first + timedelta(days=i) for i in range((last - first).days + 1)]
+    by_month = len(days) > MAX_DAY_BARS
+    buckets: dict[date, dict] = {}
+    g = defaultdict(lambda: {"fills": 0, "ml": 0, "vehicles": set()})
+    for d in days:
+        key = d.replace(day=1) if by_month else d
+        bk = buckets.setdefault(key, {"by_company": defaultdict(float), "fills": 0, "ml": 0})
+        for n, a in per_day.get(d, {}).items():
+            b = g[n]; b["fills"] += a["fills"]; b["ml"] += a["ml"]; b["vehicles"] |= a["vehicles"]
+            bk["by_company"][n] += a["ml"] / 1000; bk["fills"] += a["fills"]; bk["ml"] += a["ml"]
+    comps = [{"company": n, "fills": a["fills"], "vehicles": len(a["vehicles"]), "liters": a["ml"] / 1000}
+             for n, a in sorted(g.items(), key=lambda kv: -kv[1]["ml"])]
+    bars = [{"day": k.isoformat(), "unit": "month" if by_month else "day",
+             "weekday": f"{MONTHS_SHORT[k.month - 1]} {k.year}" if by_month else WEEKDAYS[k.weekday()],
+             "future": k > today, "by_company": dict(b["by_company"]), "fills": b["fills"], "liters": b["ml"] / 1000}
+            for k, b in buckets.items()]
+    return {"from": first.isoformat(), "to": last.isoformat(), "unit": "month" if by_month else "day",
+            "day_count": len(days), "fills": sum(c["fills"] for c in comps),
+            "liters": sum(c["liters"] for c in comps), "by_company": comps, "days": bars}
 
-    week = [week_start + timedelta(days=i) for i in range(7)]
-    month = [month_start + timedelta(days=i) for i in range((next_month - month_start).days)]
-    return {"today": period([today]), "week": period(week), "month": period(month)}
+
+def dashboard(conn: Connection, today: date, company: str = "", q: str = "",
+              tz: ZoneInfo = ZoneInfo("Europe/Sofia"), date_from: date | None = None,
+              date_to: date | None = None) -> dict:
+    """Начален панел: днес, текущата седмица (пон–нед) и текущият месец по дни, разбити по фирми.
+    С date_from/date_to – и избран период („range“)."""
+    week_start = today - timedelta(days=today.weekday())
+    month_start = today.replace(day=1)
+    month_end = (month_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    first = min(week_start, month_start)
+    last = max(week_start + timedelta(days=6), month_end)
+    per_day = _per_day(_fetch(conn, *period_bounds(first, last, tz), company, q), tz)
+    out = {"today": _period(per_day, today, today, today),
+           "week": _period(per_day, week_start, week_start + timedelta(days=6), today),
+           "month": _period(per_day, month_start, month_end, today)}
+    if date_from and date_to:
+        if date_to < date_from:
+            date_from, date_to = date_to, date_from
+        rng = _per_day(_fetch(conn, *period_bounds(date_from, date_to, tz), company, q), tz)
+        out["range"] = _period(rng, date_from, date_to, today)
+    return out

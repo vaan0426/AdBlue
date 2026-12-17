@@ -577,3 +577,17 @@ def test_dashboard(client, device):
     assert d["month"]["by_company"][0] == {"company": "Транспрес Грийн", "fills": 3, "vehicles": 1, "liters": 20}
     g = client.get("/api/admin/dashboard", params={"day": "2026-12-17", "company": "Транспрес Деливъри"}).json()
     assert g["month"]["liters"] == 5
+
+
+def test_dashboard_range(client, device):
+    login(client)
+    add_card(client, "0001193046", "CB7171CO", "Транспрес Грийн")
+    device(transactions=[tx("0001193046", 4, "2026-11-10T09:00:00+02:00"),
+                         tx("0001193046", 6, "2026-12-02T09:00:00+02:00")])
+    d = client.get("/api/admin/dashboard", params={"day": "2026-12-17", "date_from": "2026-11-01", "date_to": "2026-11-30"}).json()
+    r = d["range"]
+    assert r["unit"] == "day" and r["day_count"] == 30 and r["liters"] == 4 and len(r["days"]) == 30
+    y = client.get("/api/admin/dashboard", params={"day": "2026-12-17", "date_from": "2026-01-01", "date_to": "2026-12-31"}).json()["range"]
+    assert y["unit"] == "month" and len(y["days"]) == 12 and y["liters"] == 10
+    assert [b["liters"] for b in y["days"]][10:] == [4, 6] and y["days"][11]["weekday"] == "дек 2026"
+    assert "range" not in client.get("/api/admin/dashboard").json()
