@@ -291,7 +291,11 @@ function tankInfo(t, title) {
   if (t.capacity_l) fact("Свободно място", fmtLiters(Math.max(0, t.capacity_l - t.level_l)));
   fact(`Налято от ${fmtDT(t.since)}`, fmtLiters(t.dispensed_l));
   if (t.avg_daily_l) fact("Среден разход (14 дни)", `${fmtLiters(t.avg_daily_l)} на ден`);
-  if (t.days_left != null) fact("Стига за около", daysText(t.days_left));
+  // „Стига за около“ се смята с външните съдове (до следващата доставка); отделно – само резервоарът (кога да се прелее)
+  if (t.vessels.length && t.total_days_left != null) {
+    fact("Стига за около (със съдовете)", daysText(t.total_days_left));
+    fact("Само резервоарът стига за", t.days_left != null ? daysText(t.days_left) : "празен е");
+  } else if (t.days_left != null) fact("Стига за около", daysText(t.days_left));
   if (t.last_refill) fact("Последно доливане", `${fmtLiters(t.last_refill.liters)} · ${fmtDT(t.last_refill.at)}`);
   info.append(facts);
   return info;
@@ -311,7 +315,7 @@ function vesselShape(v) {
 function tankTotal(t) {
   const parts = `резервоар ${t.level_l == null ? "(не е зададен)" : fmtLiters(Math.max(0, t.level_l))} + ${vesselWord(t.vessels.length)} ${fmtLiters(t.vessels_l)}`;
   return el("div", { className: "tank-total" }, el("span", {}, "Обща наличност"), el("b", {}, fmtLiters(t.total_l)),
-    el("small", {}, parts + (t.total_days_left != null ? ` · стига за около ${daysText(t.total_days_left)}` : "")));
+    el("small", {}, parts + (t.level_l == null && t.total_days_left != null ? ` · стига за около ${daysText(t.total_days_left)}` : "")));
 }
 function tankBlock(t, info) {
   const row = el("div", { className: "tank-row" }, el("div", { className: "tank-card" }, tankShape(t), info));

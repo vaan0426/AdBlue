@@ -739,3 +739,15 @@ def test_vessels_limits_and_rights(client):
     assert client.post(ves, json={"capacity_l": 1000}).status_code == 403
     assert client.post(f"{ves}/{vid}/transfer", json={}).status_code == 403
     assert client.post(f"{ves}/{vid}/remove", json={}).status_code == 403
+
+
+def test_vessels_count_in_days_left(client, device):
+    login(client)
+    add_card(client)
+    device(transactions=[tx(liters=100, when=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())])
+    tank, ves = "/api/admin/devices/boz-1/tank", "/api/admin/devices/boz-1/vessels"
+    client.post(tank, json={"kind": "capacity", "liters": 5000})
+    client.post(tank, json={"kind": "level", "liters": 1000})
+    t = client.post(ves, json={"capacity_l": 1000, "count": 2}).json()
+    # 100 L на ден: само резервоарът стига за 10 дни, със съдовете – за 30
+    assert t["avg_daily_l"] == 100 and t["days_left"] == 10 and t["total_l"] == 3000 and t["total_days_left"] == 30
