@@ -96,6 +96,21 @@ class TankIn(BaseModel):
     note: str = Field("", max_length=300)
 
 
+class VesselsIn(BaseModel):
+    capacity_l: float = Field(gt=0, le=tanks.MAX_L)
+    count: int = Field(1, ge=1, le=tanks.MAX_NEW_VESSELS)
+    note: str = Field("", max_length=300)
+
+
+class VesselTransferIn(BaseModel):
+    liters: float | None = Field(None, gt=0, le=tanks.MAX_L)   # без литри – целият съд
+    note: str = Field("", max_length=300)
+
+
+class VesselRemoveIn(BaseModel):
+    note: str = Field("", max_length=300)
+
+
 class RemoteOpenIn(BaseModel):
     password: str = Field(min_length=1, max_length=200)  # повторно въвеждане – защита при оставен отворен браузър
     hours: int = Field(2, ge=1, le=4)
@@ -626,7 +641,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                              .join(db.sites, db.devices.c.site_id == db.sites.c.id)
                              .order_by(db.devices.c.id)).mappings().all()
             now = db.utcnow()
-            tank_info = {r["id"]: {**tanks.summary(c, r["id"], now), "history": tanks.history(c, r["id"])} for r in rows}
+            tank_info = {r["id"]: tanks.full(c, r["id"], now) for r in rows}
         out = []
         for r in rows:
             try:
@@ -664,7 +679,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 tanks.add(c, device_id, body.kind, body.liters, body.note, user["username"], now)
             except ValueError as e:
                 raise HTTPException(422, str(e))
-            return {**tanks.summary(c, device_id, now), "history": tanks.history(c, device_id)}
+            return tanks.full(c, device_id, now)
+
+    # външни съдове до резервоара: добавяне, преливане в основния, махане
+    def _vessel_op(device_id: str, op):
+        now = db.utcnow()
+        with engine.begin() as c:
+            if not c.execute(select(db.devices.c.id).where(db.devices.c.id == device_id)).first():
+                raise HTTPException(404, "няма такава колонка")
+            try:
+                op(c, now)
+            except LookupError as e:
+                raise HTTPException(404, str(e))
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            return tanks.full(c, device_id, now)
+
+    @app.post("/api/admin/devices/{device_id}/vessels")
+    def vessels_add(device_id: str, body: VesselsIn, user: dict = Depends(admin_user)):
+        return _vessel_op(device_id, lambda c, now: tanks.add_vessels(
+            c, device_id, body.capacity_l, body.count, body.note, user["username"], now))
+
+    @app.post("/api/admin/devices/{device_id}/vessels/{vessel_id}/transfer")
+    def vessel_transfer(device_id: str, vessel_id: int, body: VesselTransferIn, user: dict = Depends(admin_user)):
+        return _vessel_op(device_id, lambda c, now: tanks.transfer(
+            c, device_id, vessel_id, body.liters, body.note, user["username"], now))
+
+    @app.post("/api/admin/devices/{device_id}/vessels/{vessel_id}/remove")
+    def vessel_remove(device_id: str, vessel_id: int, body: VesselRemoveIn, user: dict = Depends(admin_user)):
+        return _vessel_op(device_id, lambda c, now: tanks.remove_vessel(
+            c, device_id, vessel_id, body.note, user["username"], now))
 
     @app.get("/api/admin/sync-interval")
     def get_sync_interval(user: dict = Depends(admin_user)):

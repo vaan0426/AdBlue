@@ -143,7 +143,34 @@ tank_log = Table(
     Column("id", Integer, primary_key=True),
     Column("device_id", String(64), ForeignKey("devices.id"), nullable=False, index=True),
     Column("at", DateTime(timezone=True), nullable=False),
-    Column("kind", String(20), nullable=False),  # capacity | refill | level
+    Column("kind", String(20), nullable=False),  # capacity | refill | level | transfer (от външен съд)
+    Column("liters", Float, nullable=False),
+    Column("note", Text, nullable=False, default=""),
+    Column("created_by", String(100), nullable=False),
+)
+
+# Външни съдове с AdBlue до резервоара (кубове, варели) – виж tanks.py. Нови таблици – create_all ги създава сама.
+tank_vessels = Table(
+    "tank_vessels", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("device_id", String(64), ForeignKey("devices.id"), nullable=False, index=True),
+    Column("number", Integer, nullable=False),            # пореден № за колонката – с него се показва
+    Column("capacity_l", Float, nullable=False),
+    Column("level_l", Float, nullable=False),              # колко остава в съда
+    Column("note", Text, nullable=False, default=""),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("created_by", String(100), nullable=False),
+    Column("closed_at", DateTime(timezone=True)),          # излят докрай или махнат – вече не се показва
+    Column("closed_how", String(20)),                      # emptied | removed
+)
+
+vessel_log = Table(
+    "vessel_log", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("vessel_id", Integer, ForeignKey("tank_vessels.id"), nullable=False, index=True),
+    Column("device_id", String(64), ForeignKey("devices.id"), nullable=False, index=True),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("kind", String(20), nullable=False),  # added | transfer | removed
     Column("liters", Float, nullable=False),
     Column("note", Text, nullable=False, default=""),
     Column("created_by", String(100), nullable=False),

@@ -291,10 +291,38 @@ function tankInfo(t, title) {
   if (t.capacity_l) fact("Свободно място", fmtLiters(Math.max(0, t.capacity_l - t.level_l)));
   fact(`Налято от ${fmtDT(t.since)}`, fmtLiters(t.dispensed_l));
   if (t.avg_daily_l) fact("Среден разход (14 дни)", `${fmtLiters(t.avg_daily_l)} на ден`);
-  if (t.days_left != null) fact("Стига за около", t.days_left < 1 ? "по-малко от ден" : `${Math.round(t.days_left)} ${Math.round(t.days_left) === 1 ? "ден" : "дни"}`);
+  if (t.days_left != null) fact("Стига за около", daysText(t.days_left));
   if (t.last_refill) fact("Последно доливане", `${fmtLiters(t.last_refill.liters)} · ${fmtDT(t.last_refill.at)}`);
   info.append(facts);
   return info;
+}
+/* Външни съдове до резервоара (кубове, варели): всеки е малка графика с № и литри; обща наличност = резервоар + съдове */
+const daysText = (d) => d < 1 ? "по-малко от ден" : `${Math.round(d)} ${Math.round(d) === 1 ? "ден" : "дни"}`;
+const vesselWord = (n) => `${n} ${n === 1 ? "външен съд" : "външни съда"}`;
+function vesselShape(v) {
+  const pct = Math.max(v.level_l > 0 ? 4 : 0, Math.min(100, v.percent));
+  const box = el("div", { className: "vessel" }, el("div", { className: "liquid", style: `height:${pct}%` }));
+  const text = `Външен съд №${v.number}: ${fmtLiters(v.level_l)}` + (v.level_l < v.capacity_l ? ` от ${fmtLiters(v.capacity_l)}` : "");
+  box.setAttribute("role", "img"); box.setAttribute("aria-label", text);
+  const item = el("div", { className: "vessel-item" }, el("i", { className: "vessel-cap" }), box, el("b", {}, `№${v.number}`), el("span", {}, fmtLiters(v.level_l)));
+  item.title = text + ` · добавен ${fmtDT(v.created_at)}` + (v.note ? ` · ${v.note}` : "");
+  return item;
+}
+function tankTotal(t) {
+  const parts = `резервоар ${t.level_l == null ? "(не е зададен)" : fmtLiters(Math.max(0, t.level_l))} + ${vesselWord(t.vessels.length)} ${fmtLiters(t.vessels_l)}`;
+  return el("div", { className: "tank-total" }, el("span", {}, "Обща наличност"), el("b", {}, fmtLiters(t.total_l)),
+    el("small", {}, parts + (t.total_days_left != null ? ` · стига за около ${daysText(t.total_days_left)}` : "")));
+}
+function tankBlock(t, info) {
+  const row = el("div", { className: "tank-row" }, el("div", { className: "tank-card" }, tankShape(t), info));
+  const block = el("div", { className: "tank-block" }, row);
+  if (t.vessels.length) {
+    row.append(el("div", { className: "vessels" },
+      el("span", { className: "tank-name" }, `Външни съдове · ${t.vessels.length} бр. · ${fmtLiters(t.vessels_l)}`),
+      el("div", { className: "vessel-row" }, ...t.vessels.map(vesselShape))));
+    block.append(tankTotal(t));
+  }
+  return block;
 }
 let TANK_GOTO = null;
 function goTank(id) { OPEN_DEVICES.add(id); TANK_GOTO = id; $('.tab[data-tab="devices"]').click(); }
@@ -304,7 +332,7 @@ async function loadTanks() {
   $("#tanks").replaceChildren(...list.map((t) => {
     const info = tankInfo(t, list.length > 1 || t.site !== t.name ? `${t.site} · ${t.name}` : t.name);
     if (ME.role === "admin") info.append(el("button", { type: "button", className: "secondary", onclick: () => goTank(t.device_id) }, "Отиди да администрираш"));
-    return el("div", { className: "tank-card" }, tankShape(t), info);
+    return tankBlock(t, info);
   }));
 }
 
@@ -313,13 +341,84 @@ function tankAdmin(r) {
   const t = r.tank, btn = (text, kind, cls = "secondary") => el("button", { type: "button", className: cls, onclick: () => openTank(r, kind) }, text);
   const info = tankInfo(t, "");
   info.append(el("div", { className: "actions-left" }, btn("+ Долей в резервоара", "refill", ""), btn("Задай текущо ниво", "level"), btn("Обем на резервоара", "capacity")));
-  const box = el("div", { className: "tank-admin", id: `tank-${r.id}` }, el("h3", {}, "Резервоар"), el("div", { className: "tank-card" }, tankShape(t), info));
+  const box = el("div", { className: "tank-admin", id: `tank-${r.id}` }, el("h3", {}, "Резервоар"), tankBlock(t, info));
   if (t.history.length) box.append(el("div", { className: "table-wrap" }, el("table", {},
     el("thead", {}, el("tr", {}, el("th", {}, "Кога"), el("th", {}, "Действие"), el("th", { className: "num" }, "Литри"), el("th", {}, "Кой"), el("th", {}, "Бележка"))),
     el("tbody", {}, ...t.history.map((h) => el("tr", {}, el("td", {}, fmtDT(h.at)), el("td", {}, h.title),
-      el("td", { className: "num" }, (h.kind === "refill" ? "+" : "") + fmtL1(h.liters)), el("td", {}, h.by), el("td", {}, h.note)))))));
+      el("td", { className: "num" }, (["refill", "transfer"].includes(h.kind) ? "+" : "") + fmtL1(h.liters)), el("td", {}, h.by), el("td", {}, h.note)))))));
+  box.append(vesselAdmin(r));
   return box;
 }
+function vesselAdmin(r) {
+  const t = r.tank, th = (text, cls = "") => el("th", { className: cls }, text), num = (v) => el("td", { className: "num" }, fmtL1(v));
+  const box = el("div", { className: "vessel-admin" }, el("h3", {}, "Външни съдове"),
+    el("p", { className: "summary" }, t.vessels.length
+      ? `${vesselWord(t.vessels.length)} с общо ${fmtLiters(t.vessels_l)}. Влизат в общата наличност. Излятият докрай съд изчезва от списъка.`
+      : "Няма добавени. Тук се въвеждат кубовете или варелите с AdBlue до резервоара – влизат в общата наличност и се следят поотделно."),
+    el("div", { className: "actions-left" }, el("button", { type: "button", onclick: () => openVessel(r, null) }, "+ Добави външни съдове")));
+  if (t.vessels.length) box.append(el("div", { className: "table-wrap" }, el("table", {},
+    el("thead", {}, el("tr", {}, th("Съд"), th("Обем", "num"), th("Налично", "num"), th("Прелято", "num"), th("Добавен"), th("Бележка"), th(""))),
+    el("tbody", {}, ...t.vessels.map((v) => el("tr", {}, el("td", {}, el("b", {}, `№${v.number}`)), num(v.capacity_l), num(v.level_l), num(v.poured_l),
+      el("td", {}, `${fmtDT(v.created_at)} · ${v.created_by}`), el("td", {}, v.note),
+      el("td", {}, el("div", { className: "actions-left" },
+        el("button", { type: "button", onclick: () => openVessel(r, v) }, "Прелей в основния"),
+        el("button", { type: "button", className: "secondary", onclick: () => removeVessel(r, v) }, "Махни")))))))));
+  if (t.vessel_history.length) box.append(el("div", { className: "table-wrap" }, el("table", {},
+    el("thead", {}, el("tr", {}, th("Кога"), th("Съд"), th("Действие"), th("Литри", "num"), th("Кой"), th("Бележка"))),
+    el("tbody", {}, ...t.vessel_history.map((h) => el("tr", {}, el("td", {}, fmtDT(h.at)), el("td", {}, h.vessel),
+      el("td", {}, h.count > 1 ? `Добавени ${h.count} съда по ${fmtLiters(h.capacity_l)}` : h.title), num(h.liters), el("td", {}, h.by), el("td", {}, h.note)))))));
+  return box;
+}
+let VESSEL_ROW = null, VESSEL = null;   // VESSEL = null: добавяне на съдове; иначе преливане от този съд
+function vesselPreview() {
+  const f = $("#vessel-form"), t = VESSEL_ROW.tank, v = parseFloat(f.elements.liters.value), n = parseInt(f.elements.count.value, 10);
+  let text = "";
+  if (!VESSEL && v > 0 && n > 0) text = n === 1 ? `Ще се добави 1 съд с ${fmtLiters(v)}.` : `Ще се добавят ${n} съда по ${fmtLiters(v)} – общо ${fmtLiters(v * n)}.`;
+  if (VESSEL && v > 0) {
+    const rest = VESSEL.level_l - v, after = (t.level_l || 0) + v;
+    text = rest < -0.1 ? `В съда има само ${fmtLiters(VESSEL.level_l)}.`
+      : (rest < 0.1 ? "Съдът се излива докрай и изчезва от списъка." : `В съда остават ${fmtLiters(rest)}.`) +
+        ` Ниво в резервоара след преливането: ${fmtLiters(after)}` + (t.capacity_l ? ` от ${fmtLiters(t.capacity_l)}` : "") +
+        (t.capacity_l && after > t.capacity_l * 1.02 ? " – ⚠ повече от обема на резервоара" : "");
+  }
+  $("#vessel-preview").textContent = text;
+}
+function openVessel(r, v) {
+  VESSEL_ROW = r; VESSEL = v;
+  const f = $("#vessel-form");
+  f.reset(); $("#vessel-error").textContent = "";
+  $("#vessel-title").textContent = v ? `Преливане в основния резервоар – съд №${v.number}` : `Външни съдове – ${r.name}`;
+  $("#vessel-help").textContent = v ? "Литрите се вадят от съда и се прибавят към резервоара. За преливане на части въведете по-малко литри."
+    : "Съдовете се добавят пълни. Всеки получава номер и се следи отделно.";
+  $("#vessel-liters-label").textContent = v ? "Колко литра се преливат" : "Обем на един съд (литри)";
+  $("#vessel-count-label").hidden = !!v;
+  $("#vessel-submit").textContent = v ? "Прелей" : "Добави";
+  f.elements.liters.max = v ? v.level_l : 100000;
+  if (v) f.elements.liters.value = v.level_l;
+  vesselPreview();
+  $("#vessel-dialog").showModal();
+}
+async function removeVessel(r, v) {
+  if (!confirm(`Да махна ли съд №${v.number} (${fmtLiters(v.level_l)}) от списъка?\n\nНищо не се прелива и резервоарът не се променя. Ползва се за сгрешен или изнесен съд.`)) return;
+  try {
+    await api(`/api/admin/devices/${encodeURIComponent(r.id)}/vessels/${v.id}/remove`, { method: "POST", body: "{}" });
+    loadDevices();
+  } catch (e) { alert(e.message); }
+}
+for (const n of ["liters", "count"]) $("#vessel-form").elements[n].addEventListener("input", vesselPreview);
+$("#vessel-cancel").addEventListener("click", () => $("#vessel-dialog").close());
+$("#vessel-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, liters = parseFloat(f.elements.liters.value), t = VESSEL_ROW.tank, note = f.elements.note.value;
+  const base = `/api/admin/devices/${encodeURIComponent(VESSEL_ROW.id)}/vessels`;
+  if (VESSEL && t.capacity_l && (t.level_l || 0) + liters > t.capacity_l * 1.02 &&
+    !confirm(`След преливането нивото ще е ${fmtLiters((t.level_l || 0) + liters)} – повече от обема на резервоара (${fmtLiters(t.capacity_l)}).\n\nДа го запиша ли така?`)) return;
+  try {
+    if (VESSEL) await api(`${base}/${VESSEL.id}/transfer`, { method: "POST", body: JSON.stringify({ liters, note }) });
+    else await api(base, { method: "POST", body: JSON.stringify({ capacity_l: liters, count: parseInt(f.elements.count.value, 10), note }) });
+    $("#vessel-dialog").close(); loadDevices();
+  } catch (e) { $("#vessel-error").textContent = e.message; }
+});
 const TANK_FORMS = {
   refill: ["Доливане в резервоара", "Колко литра са долети", "Добави", "Литрите се прибавят към сегашното ниво."],
   level: ["Задаване на текущото ниво", "Колко литра има сега в резервоара", "Запиши",

@@ -671,3 +671,71 @@ def test_tank_viewer_sees_but_cannot_change(client):
     login(client, "viewer", "viewer-pass-123")
     assert client.get("/api/admin/tanks").status_code == 200
     assert client.post("/api/admin/devices/boz-1/tank", json={"kind": "refill", "liters": 10}).status_code == 403
+
+def test_vessels_add_transfer_and_total(client):
+    login(client)
+    tank, ves = "/api/admin/devices/boz-1/tank", "/api/admin/devices/boz-1/vessels"
+    client.post(tank, json={"kind": "capacity", "liters": 5000})
+    client.post(tank, json={"kind": "level", "liters": 2000})
+    r = client.post(ves, json={"capacity_l": 1000, "count": 3, "note": "доставка"})
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert [v["number"] for v in t["vessels"]] == [1, 2, 3]
+    assert all(v["level_l"] == 1000 and v["percent"] == 100 and v["poured_l"] == 0 for v in t["vessels"])
+    assert t["vessels_l"] == 3000 and t["level_l"] == 2000 and t["total_l"] == 5000
+    h = t["vessel_history"][0]      # добавените наведнъж са един ред
+    assert len(t["vessel_history"]) == 1 and h["vessel"] == "№1–№3" and h["count"] == 3 and h["liters"] == 3000
+    # целият съд №2 в основния: съдът изчезва, нивото се качва, общото не се променя
+    v2 = t["vessels"][1]["id"]
+    t = client.post(f"{ves}/{v2}/transfer", json={}).json()
+    assert [v["number"] for v in t["vessels"]] == [1, 3]
+    assert t["level_l"] == 3000 and t["vessels_l"] == 2000 and t["total_l"] == 5000
+    assert t["history"][0]["kind"] == "transfer" and t["history"][0]["liters"] == 1000 and "№2" in t["history"][0]["note"]
+    assert client.post(f"{ves}/{v2}/transfer", json={}).status_code == 422      # вече е излят
+    # на части: 400 L от съд №1 – остава с 600 L; после остатъкът – и той изчезва
+    v1 = t["vessels"][0]["id"]
+    assert client.post(f"{ves}/{v1}/transfer", json={"liters": 1200}).status_code == 422   # повече, отколкото има
+    t = client.post(f"{ves}/{v1}/transfer", json={"liters": 400, "note": "смяна"}).json()
+    assert t["vessels"][0]["level_l"] == 600 and t["vessels"][0]["poured_l"] == 400 and t["vessels"][0]["percent"] == 60
+    assert t["level_l"] == 3400 and t["total_l"] == 5000
+    t = client.post(f"{ves}/{v1}/transfer", json={"liters": 600}).json()
+    assert [v["number"] for v in t["vessels"]] == [3] and t["level_l"] == 4000
+    # новите съдове продължават номерата; махнатият съд не променя резервоара
+    t = client.post(ves, json={"capacity_l": 200}).json()
+    assert [v["number"] for v in t["vessels"]] == [3, 4] and t["total_l"] == 5200
+    v4 = t["vessels"][1]["id"]
+    t = client.post(f"{ves}/{v4}/remove", json={"note": "сгрешен"}).json()
+    assert [v["number"] for v in t["vessels"]] == [3] and t["level_l"] == 4000 and t["total_l"] == 5000
+    assert t["vessel_history"][0]["kind"] == "removed" and t["vessel_history"][0]["vessel"] == "№4"
+    assert client.post(f"{ves}/{v4}/remove", json={}).status_code == 422
+    # таблото и списъкът с колонки показват същото
+    home = client.get("/api/admin/tanks").json()[0]
+    assert home["total_l"] == 5000 and [v["number"] for v in home["vessels"]] == [3]
+    dev = client.get("/api/admin/devices").json()[0]["tank"]
+    assert dev["total_l"] == 5000 and dev["vessel_history"][0]["kind"] == "removed"
+    # ново зададено ниво на резервоара не пипа съдовете
+    t = client.post(tank, json={"kind": "level", "liters": 1500}).json()
+    assert t["level_l"] == 1500 and t["vessels_l"] == 1000 and t["total_l"] == 2500
+
+
+def test_vessels_limits_and_rights(client):
+    login(client)
+    ves = "/api/admin/devices/boz-1/vessels"
+    assert client.post(ves, json={"capacity_l": 0, "count": 1}).status_code == 422
+    assert client.post(ves, json={"capacity_l": 1000, "count": 51}).status_code == 422
+    assert client.post("/api/admin/devices/nema/vessels", json={"capacity_l": 1000}).status_code == 404
+    assert client.post(f"{ves}/999/transfer", json={}).status_code == 404
+    # резервоарът още не е зададен: общата наличност е само съдовете
+    t = client.post(ves, json={"capacity_l": 1000, "count": 2}).json()
+    assert t["state"] == "unset" and t["level_l"] is None and t["total_l"] == 2000
+    # съд, по-голям от целия резервоар, не може да се прелее наведнъж – само на части
+    client.post("/api/admin/devices/boz-1/tank", json={"kind": "capacity", "liters": 600})
+    vid = t["vessels"][0]["id"]
+    assert client.post(f"{ves}/{vid}/transfer", json={}).status_code == 422
+    r = client.post(f"{ves}/{vid}/transfer", json={"liters": 500})
+    assert r.status_code == 200 and r.json()["level_l"] == 500 and r.json()["total_l"] == 2000
+    login(client, "viewer", "viewer-pass-123")
+    assert len(client.get("/api/admin/tanks").json()[0]["vessels"]) == 2
+    assert client.post(ves, json={"capacity_l": 1000}).status_code == 403
+    assert client.post(f"{ves}/{vid}/transfer", json={}).status_code == 403
+    assert client.post(f"{ves}/{vid}/remove", json={}).status_code == 403

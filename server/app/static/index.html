@@ -60,7 +60,7 @@
         <div class="kpi"><span id="kpi-week-label" class="kpi-label"></span><span id="kpi-week" class="kpi-value">—</span><span id="kpi-week-sub" class="kpi-sub"></span></div>
         <div class="kpi"><span id="kpi-month-label" class="kpi-label"></span><span id="kpi-month" class="kpi-value">—</span><span id="kpi-month-sub" class="kpi-sub"></span></div>
       </div>
-      <section id="tanks-panel" class="panel" hidden><h2>Резервоар</h2><div id="tanks" class="tanks"></div></section>
+      <section id="tanks-panel" class="panel" hidden><h2>Наличност на AdBlue</h2><div id="tanks" class="tanks"></div></section>
       <div class="viz-grid">
         <section class="panel"><h2 id="week-title">Седмицата по дни</h2><div id="week-legend" class="legend"></div><div id="week-chart" class="bars"></div></section>
         <section class="panel"><h2 id="month-title">Месецът по фирми</h2><div id="month-companies"></div></section>
@@ -266,6 +266,19 @@
         <p id="tank-preview" class="summary"></p>
         <p id="tank-error" class="error" role="alert"></p>
         <div class="actions"><button type="button" id="tank-cancel" class="secondary">Отказ</button><button type="submit" id="tank-submit">Запиши</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="vessel-dialog">
+      <form id="vessel-form" method="dialog" class="card">
+        <h3 id="vessel-title">Външни съдове</h3>
+        <p id="vessel-help" class="summary"></p>
+        <label><span id="vessel-liters-label">Обем на един съд (литри)</span> <input name="liters" type="number" min="0.1" max="100000" step="0.1" inputmode="decimal" required></label>
+        <label id="vessel-count-label">Брой еднакви съдове <input name="count" type="number" min="1" max="50" step="1" value="1" inputmode="numeric" required></label>
+        <label>Бележка (по желание) <input name="note" maxlength="300" placeholder="напр. доставчик или № на документ"></label>
+        <p id="vessel-preview" class="summary"></p>
+        <p id="vessel-error" class="error" role="alert"></p>
+        <div class="actions"><button type="button" id="vessel-cancel" class="secondary">Отказ</button><button type="submit" id="vessel-submit">Добави</button></div>
       </form>
     </dialog>
 
