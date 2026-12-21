@@ -137,6 +137,18 @@ device_commands = Table(
     Column("result", Text, nullable=False, default=""),
 )
 
+# Резервоар на колонката: обем, доливания и зададено ниво (виж tanks.py). Нова таблица – create_all я създава сама.
+tank_log = Table(
+    "tank_log", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("device_id", String(64), ForeignKey("devices.id"), nullable=False, index=True),
+    Column("at", DateTime(timezone=True), nullable=False),
+    Column("kind", String(20), nullable=False),  # capacity | refill | level
+    Column("liters", Float, nullable=False),
+    Column("note", Text, nullable=False, default=""),
+    Column("created_by", String(100), nullable=False),
+)
+
 meta = Table(
     "meta", metadata,
     Column("key", String(50), primary_key=True),

@@ -115,6 +115,28 @@ button:disabled { opacity: .5; cursor: default; }
 .viz-tip .tip-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .viz-tip .tip-row b { margin-left: auto; font-variant-numeric: tabular-nums; }
 .viz-tip .tip-total { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--muted); }
+/* Резервоар: запълването носи състоянието (нормално → намалява → почти празен); празната част е по-светла степен на същия цвят */
+.tanks { display: flex; flex-wrap: wrap; gap: 16px 40px; }
+.tank-card { display: flex; align-items: center; gap: 22px; flex: 1 1 420px; min-width: 0; }
+.tank-wrap { flex: none; display: flex; flex-direction: column; align-items: center; }
+.tank-cap { width: 34px; height: 9px; border: 2px solid var(--muted); border-bottom: 0; border-radius: 4px 4px 0 0; }
+.tank { --fill: var(--accent); position: relative; width: 112px; height: 150px; border: 2px solid var(--muted); border-radius: 56px / 18px;
+  overflow: hidden; background: color-mix(in srgb, var(--fill) 14%, var(--surface)); }
+.tank.warn, .tank.over { --fill: var(--warn); } .tank.low, .tank.empty { --fill: var(--danger); } .tank.unset { --fill: var(--muted); }
+.tank .liquid { position: absolute; left: 0; right: 0; bottom: 0; background: var(--fill); transition: height .5s; }
+.tank .mark { position: absolute; left: 0; width: 10px; border-top: 1px solid var(--muted); opacity: .7; }
+.tank .pct { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--surface); color: var(--text);
+  border-radius: 12px; padding: 1px 9px; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tank-info { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.tank-name { color: var(--muted); font-size: 13px; }
+.tank-level { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.tank-level small { font-size: 14px; font-weight: 400; color: var(--muted); }
+.tank-facts { color: var(--muted); font-size: 12.5px; display: grid; grid-template-columns: auto auto; gap: 2px 14px; }
+.tank-facts b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tank-admin { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.tank-admin h3 { margin: 0 0 10px; }
+.tank-admin .tank-card { flex: none; margin-bottom: 10px; }
+.tank-admin .table-wrap { border-radius: 8px; }
 .company-table { width: 100%; border-collapse: collapse; }
 .company-table th, .company-table td { padding: 6px 4px; border-bottom: 1px solid var(--border); text-align: left; }
 .company-table .num { text-align: right; font-variant-numeric: tabular-nums; }

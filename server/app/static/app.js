@@ -208,6 +208,7 @@ const whenTime = (iso) => new Date(iso).toLocaleTimeString("bg-BG", { timeZone: 
 
 async function loadHome() {
   const my = ++homeSeq;
+  loadTanks().catch(() => {});
   const form = $("#home-filter");
   const p = new URLSearchParams();
   for (const k of ["q", "company"]) { const v = form.elements[k].value; if (v) p.set(k, v); }
@@ -257,6 +258,109 @@ async function loadHome() {
   $("#today-body").replaceChildren(...(t.rows.length ? t.rows.map((x) => txTr(x, range ? fmtDT(x.started_at) : whenTime(x.started_at), true))
     : [el("tr", {}, el("td", { colSpan: 8, className: "empty" }, range ? "Няма зареждания за периода." : "Днес още няма зареждания."))]));
 }
+
+// ---------------------------------------------------------------- резервоар
+// Нивото се смята в централата: зададено ниво + доливания − отчетеното от брояча на колонката.
+const TANK_STATE = { unset: ["не е зададен", ""], ok: ["нормално", "ok"], warn: ["намалява", "warn"], low: ["почти празен", "bad"],
+  empty: ["празен", "bad"], over: ["над обема – проверете", "warn"] };
+const fmtLiters = (n) => `${fmtL1(n)} L`;
+function tankShape(t) {
+  const pct = t.percent == null ? 0 : Math.max(t.level_l > 0 ? 2 : 0, Math.min(100, t.percent));
+  const box = el("div", { className: `tank ${t.state}` },
+    el("div", { className: "liquid", style: `height:${pct}%` }),
+    ...[25, 50, 75].map((m) => el("i", { className: "mark", style: `bottom:${m}%` })),
+    el("span", { className: "pct" }, t.percent == null ? "—" : `${Math.round(t.percent)}%`));
+  const text = t.level_l == null ? "Резервоарът не е зададен" : `В резервоара: ${fmtLiters(t.level_l)}` + (t.capacity_l ? ` от ${fmtLiters(t.capacity_l)}` : "");
+  box.setAttribute("role", "img"); box.setAttribute("aria-label", text); box.title = text;
+  return el("div", { className: "tank-wrap" }, el("i", { className: "tank-cap" }), box);
+}
+function tankInfo(t, title) {
+  const info = el("div", { className: "tank-info" });
+  if (title) info.append(el("span", { className: "tank-name" }, title));
+  if (t.level_l == null) {
+    info.append(el("span", {}, el("span", { className: "tag" }, TANK_STATE.unset[0])),
+      el("span", { className: "summary" }, t.capacity_l ? `Обем ${fmtLiters(t.capacity_l)}. Още не е въведено колко има в резервоара.`
+        : "Още не са въведени обемът на резервоара и колко има в него."));
+    return info;
+  }
+  const [label, cls] = TANK_STATE[t.state] || TANK_STATE.ok;
+  info.append(el("span", { className: "tank-level" }, fmtLiters(t.level_l), " ", el("small", {}, t.capacity_l ? `от ${fmtLiters(t.capacity_l)}` : "обемът не е въведен")),
+    el("span", {}, el("span", { className: "tag " + cls }, label)));
+  const facts = el("div", { className: "tank-facts" });
+  const fact = (k, v) => facts.append(el("span", {}, k), el("b", {}, v));
+  if (t.capacity_l) fact("Свободно място", fmtLiters(Math.max(0, t.capacity_l - t.level_l)));
+  fact(`Налято от ${fmtDT(t.since)}`, fmtLiters(t.dispensed_l));
+  if (t.avg_daily_l) fact("Среден разход (14 дни)", `${fmtLiters(t.avg_daily_l)} на ден`);
+  if (t.days_left != null) fact("Стига за около", t.days_left < 1 ? "по-малко от ден" : `${Math.round(t.days_left)} ${Math.round(t.days_left) === 1 ? "ден" : "дни"}`);
+  if (t.last_refill) fact("Последно доливане", `${fmtLiters(t.last_refill.liters)} · ${fmtDT(t.last_refill.at)}`);
+  info.append(facts);
+  return info;
+}
+let TANK_GOTO = null;
+function goTank(id) { OPEN_DEVICES.add(id); TANK_GOTO = id; $('.tab[data-tab="devices"]').click(); }
+async function loadTanks() {
+  const list = await api("/api/admin/tanks");
+  $("#tanks-panel").hidden = !list.length;
+  $("#tanks").replaceChildren(...list.map((t) => {
+    const info = tankInfo(t, list.length > 1 || t.site !== t.name ? `${t.site} · ${t.name}` : t.name);
+    if (ME.role === "admin") info.append(el("button", { type: "button", className: "secondary", onclick: () => goTank(t.device_id) }, "Отиди да администрираш"));
+    return el("div", { className: "tank-card" }, tankShape(t), info);
+  }));
+}
+
+/* Колонки: резервоарът на колонката – доливане, задаване на ниво и обем, последни действия */
+function tankAdmin(r) {
+  const t = r.tank, btn = (text, kind, cls = "secondary") => el("button", { type: "button", className: cls, onclick: () => openTank(r, kind) }, text);
+  const info = tankInfo(t, "");
+  info.append(el("div", { className: "actions-left" }, btn("+ Долей в резервоара", "refill", ""), btn("Задай текущо ниво", "level"), btn("Обем на резервоара", "capacity")));
+  const box = el("div", { className: "tank-admin", id: `tank-${r.id}` }, el("h3", {}, "Резервоар"), el("div", { className: "tank-card" }, tankShape(t), info));
+  if (t.history.length) box.append(el("div", { className: "table-wrap" }, el("table", {},
+    el("thead", {}, el("tr", {}, el("th", {}, "Кога"), el("th", {}, "Действие"), el("th", { className: "num" }, "Литри"), el("th", {}, "Кой"), el("th", {}, "Бележка"))),
+    el("tbody", {}, ...t.history.map((h) => el("tr", {}, el("td", {}, fmtDT(h.at)), el("td", {}, h.title),
+      el("td", { className: "num" }, (h.kind === "refill" ? "+" : "") + fmtL1(h.liters)), el("td", {}, h.by), el("td", {}, h.note)))))));
+  return box;
+}
+const TANK_FORMS = {
+  refill: ["Доливане в резервоара", "Колко литра са долети", "Добави", "Литрите се прибавят към сегашното ниво."],
+  level: ["Задаване на текущото ниво", "Колко литра има сега в резервоара", "Запиши",
+    "Ползва се при първото въвеждане или след измерване на място. От този момент колонката отчислява от това ниво."],
+  capacity: ["Обем на резервоара", "Колко литра събира резервоарът", "Запиши", "Нужен е, за да се показва нивото в проценти."],
+};
+let TANK_ROW = null, TANK_KIND = null;
+function tankPreview() {
+  const t = TANK_ROW.tank, v = parseFloat($("#tank-form").elements.liters.value);
+  let text = "";
+  if (TANK_KIND === "refill" && v > 0) {
+    const after = (t.level_l || 0) + v;
+    text = `Ниво след доливането: ${fmtLiters(after)}` + (t.capacity_l ? ` от ${fmtLiters(t.capacity_l)}` : "") +
+      (t.capacity_l && after > t.capacity_l * 1.02 ? " – ⚠ повече от обема на резервоара" : "");
+  }
+  $("#tank-preview").textContent = text;
+}
+function openTank(r, kind) {
+  TANK_ROW = r; TANK_KIND = kind;
+  const f = $("#tank-form"), [title, label, submit, help] = TANK_FORMS[kind];
+  f.reset(); $("#tank-error").textContent = "";
+  $("#tank-title").textContent = `${title} – ${r.name}`;
+  $("#tank-liters-label").textContent = label; $("#tank-submit").textContent = submit; $("#tank-help").textContent = help;
+  $("#tank-note-label").hidden = kind === "capacity";
+  if (kind === "capacity" && r.tank.capacity_l) f.elements.liters.value = r.tank.capacity_l;
+  tankPreview();
+  $("#tank-dialog").showModal();
+}
+$("#tank-form").elements.liters.addEventListener("input", tankPreview);
+$("#tank-cancel").addEventListener("click", () => $("#tank-dialog").close());
+$("#tank-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, liters = parseFloat(f.elements.liters.value), t = TANK_ROW.tank;
+  if (TANK_KIND === "refill" && t.capacity_l && (t.level_l || 0) + liters > t.capacity_l * 1.02 &&
+    !confirm(`След доливането нивото ще е ${fmtLiters((t.level_l || 0) + liters)} – повече от обема на резервоара (${fmtLiters(t.capacity_l)}).\n\nДа го запиша ли така?`)) return;
+  try {
+    await api(`/api/admin/devices/${encodeURIComponent(TANK_ROW.id)}/tank`, { method: "POST",
+      body: JSON.stringify({ kind: TANK_KIND, liters, note: f.elements.note.value }) });
+    $("#tank-dialog").close(); loadDevices();
+  } catch (e) { $("#tank-error").textContent = e.message; }
+});
 
 // ---------------------------------------------------------------- справки
 async function loadReport() {
@@ -517,6 +621,7 @@ const relayFault = (io) => (io.relays || []).some((x) => x !== io.pump_expected)
 function deviceIssues(r) {
   const s = r.status, io = s.io || {}, p = s.power || {}, n = s.net || {}, out = [];
   if (r.remote?.active) out.push(["отдалечен достъп: отворен", "warn"]);
+  if (["low", "empty", "warn", "over"].includes(r.tank?.state)) out.push([`резервоар: ${TANK_STATE[r.tank.state][0]}`, TANK_STATE[r.tank.state][1]]);
   if (!isOnline(r)) return [["няма връзка", "bad"], ...out];  // останалото е старо
   if (io.relays && relayFault(io)) out.push(["релета", "bad"]);
   if (io.no_flow_streak >= 3) out.push(["разходомер", "bad"]);
@@ -552,6 +657,7 @@ function deviceDetails(r) {
     line("Карти", tag(r.cards_up_to_date ? "актуални" : "чака синхронизация", r.cards_up_to_date ? "ok" : "warn"), r.status.cards === undefined ? "" : `${r.status.cards} карти в колонката`),
     dataLine(r, tag, line),
     remoteLine(r),
+    tankAdmin(r),
     el("div", { className: "summary" }, `${online ? "Състояние към" : "Няма връзка. Последно известно към"} ${fmtWhen(r.last_seen_at)} · версия ${r.sw_version || "—"}`));
   return el("tr", { className: "io-row", id: `dev-${r.id}` }, td);
 }
@@ -626,6 +732,8 @@ function renderDevices() {
   $("#devices-body").replaceChildren(...(rows.length ? rows.flatMap((r) => OPEN_DEVICES.has(r.id) ? [deviceRow(r), deviceDetails(r)] : [deviceRow(r)])
     : [el("tr", {}, el("td", { colSpan: 6, className: "empty" }, NET_ROWS.length ? "Няма колонки по това търсене." : "Няма регистрирани колонки."))]));
   placeDeviceBoxes();
+  const goto = TANK_GOTO && document.getElementById(`tank-${TANK_GOTO}`);  // дошли сме от бутона на таблото
+  if (goto) { TANK_GOTO = null; goto.scrollIntoView({ behavior: "smooth", block: "center" }); }
 }
 $("#dev-search").addEventListener("input", renderDevices);
 $("#dev-only").addEventListener("change", renderDevices);

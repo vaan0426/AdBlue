@@ -60,6 +60,7 @@
         <div class="kpi"><span id="kpi-week-label" class="kpi-label"></span><span id="kpi-week" class="kpi-value">—</span><span id="kpi-week-sub" class="kpi-sub"></span></div>
         <div class="kpi"><span id="kpi-month-label" class="kpi-label"></span><span id="kpi-month" class="kpi-value">—</span><span id="kpi-month-sub" class="kpi-sub"></span></div>
       </div>
+      <section id="tanks-panel" class="panel" hidden><h2>Резервоар</h2><div id="tanks" class="tanks"></div></section>
       <div class="viz-grid">
         <section class="panel"><h2 id="week-title">Седмицата по дни</h2><div id="week-legend" class="legend"></div><div id="week-chart" class="bars"></div></section>
         <section class="panel"><h2 id="month-title">Месецът по фирми</h2><div id="month-companies"></div></section>
@@ -253,6 +254,18 @@
         <label>Вашата парола (потвърждение) <input name="password" type="password" autocomplete="current-password" required></label>
         <p id="remote-error" class="error" role="alert"></p>
         <div class="actions"><button type="button" id="remote-cancel" class="secondary">Отказ</button><button type="submit">Отвори достъпа</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="tank-dialog">
+      <form id="tank-form" method="dialog" class="card">
+        <h3 id="tank-title">Резервоар</h3>
+        <p id="tank-help" class="summary"></p>
+        <label><span id="tank-liters-label">Литри</span> <input name="liters" type="number" min="0" max="100000" step="0.1" inputmode="decimal" required></label>
+        <label id="tank-note-label">Бележка (по желание) <input name="note" maxlength="300" placeholder="напр. доставчик или № на документ"></label>
+        <p id="tank-preview" class="summary"></p>
+        <p id="tank-error" class="error" role="alert"></p>
+        <div class="actions"><button type="button" id="tank-cancel" class="secondary">Отказ</button><button type="submit" id="tank-submit">Запиши</button></div>
       </form>
     </dialog>
 

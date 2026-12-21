@@ -622,3 +622,52 @@ def test_low_flow_event(client, device):
     assert sorted(e["level"] for e in ev) == ["error", "warn"]
     warn = next(e for e in ev if e["level"] == "warn")
     assert warn["title"] == "Нисък дебит" and warn["text"].startswith("5,0 L/min при обичайно 8,0 L/min (62 %)")
+
+
+# ------------------------------------------------------------------ резервоар
+def test_tank_level_from_refills_and_counter(app, client, device):
+    login(client)
+    add_card(client)
+    assert client.get("/api/admin/tanks").json()[0]["state"] == "unset"
+    base = "/api/admin/devices/boz-1/tank"
+    assert client.post(base, json={"kind": "capacity", "liters": 1000}).status_code == 200
+    assert client.post(base, json={"kind": "refill", "liters": 1500}).status_code == 422   # повече от резервоара
+    assert client.post(base, json={"kind": "level", "liters": 1200}).status_code == 422    # над обема
+    # нивото е зададено преди 2 часа; после е доляно и е наливано
+    two_h = datetime.now(timezone.utc) - timedelta(hours=2)
+    with app.state.engine.begin() as c:
+        c.execute(db.tank_log.insert().values(device_id="boz-1", at=two_h, kind="level", liters=300, note="", created_by="admin"))
+        c.execute(db.tank_log.insert().values(device_id="boz-1", at=two_h + timedelta(minutes=30), kind="refill",
+                                              liters=500, note="доставка", created_by="admin"))
+    # важи часът на получаване, не часовникът на колонката (той изостава след спрян ток)
+    old = tx(liters=40, when=(two_h + timedelta(minutes=5)).isoformat())          # получено преди зададеното ниво – не се вади
+    late_clock = tx(liters=60, when=(two_h - timedelta(hours=3)).isoformat())     # изостанал часовник, но получено след него
+    cal = tx(liters=25.5, when=(two_h + timedelta(minutes=10)).isoformat(), status="calibration")
+    device(transactions=[old, late_clock, cal])
+    with app.state.engine.begin() as c:
+        for t_, at in [(old, two_h - timedelta(hours=1)), (late_clock, two_h + timedelta(minutes=10)), (cal, two_h + timedelta(minutes=12))]:
+            c.execute(update(db.transactions).where(db.transactions.c.id == t_["id"]).values(received_at=at))
+    t = client.get("/api/admin/tanks").json()[0]
+    assert t["level_l"] == 300 + 500 - 60 - 25.5 and t["capacity_l"] == 1000
+    assert t["percent"] == 71.5 and t["state"] == "ok" and t["last_refill"]["liters"] == 500
+    assert t["avg_daily_l"] > 0 and t["days_left"] > 0
+    dev = client.get("/api/admin/devices").json()[0]["tank"]
+    assert dev["level_l"] == t["level_l"] and [h["kind"] for h in dev["history"]] == ["capacity", "refill", "level"]
+    # ново зададено ниво нулира сметката от този момент
+    r = client.post(base, json={"kind": "level", "liters": 180, "note": "измерено"})
+    assert r.status_code == 200 and r.json()["level_l"] == 180 and r.json()["state"] == "warn"   # 18 %
+
+
+def test_tank_refill_without_level_starts_from_empty(client):
+    login(client)
+    base = "/api/admin/devices/boz-1/tank"
+    client.post(base, json={"kind": "capacity", "liters": 2000})
+    r = client.post(base, json={"kind": "refill", "liters": 150})
+    assert r.json()["level_l"] == 150 and r.json()["state"] == "low"   # 7,5 %
+    assert client.post("/api/admin/devices/nema/tank", json={"kind": "refill", "liters": 1}).status_code == 404
+
+
+def test_tank_viewer_sees_but_cannot_change(client):
+    login(client, "viewer", "viewer-pass-123")
+    assert client.get("/api/admin/tanks").status_code == 200
+    assert client.post("/api/admin/devices/boz-1/tank", json={"kind": "refill", "liters": 10}).status_code == 403

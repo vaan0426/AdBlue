@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, or_, select, text, update
 
-from . import VERSION, backups, cardstore, commands, db, events, flowcheck, reports, security
+from . import VERSION, backups, cardstore, commands, db, events, flowcheck, reports, security, tanks
 from .config import Settings, load_settings
 from .normalize import normalize_card, normalize_registration
 
@@ -88,6 +88,12 @@ class WifiIn(BaseModel):
 
 class RestoreIn(BaseModel):
     backup_id: str = Field(min_length=1, max_length=36)
+
+
+class TankIn(BaseModel):
+    kind: str = Field(pattern="^(capacity|refill|level)$")
+    liters: float = Field(ge=0, le=tanks.MAX_L)
+    note: str = Field("", max_length=300)
 
 
 class RemoteOpenIn(BaseModel):
@@ -619,6 +625,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rows = c.execute(select(db.devices, db.sites.c.name.label("site"))
                              .join(db.sites, db.devices.c.site_id == db.sites.c.id)
                              .order_by(db.devices.c.id)).mappings().all()
+            now = db.utcnow()
+            tank_info = {r["id"]: {**tanks.summary(c, r["id"], now), "history": tanks.history(c, r["id"])} for r in rows}
         out = []
         for r in rows:
             try:
@@ -631,8 +639,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "cards_up_to_date": r["last_cards_rev"] == rev, "status": status,
                         "remote_until": iso(until) if until and until > db.utcnow() else None,
                         "backup": backups.summary(copies[r["id"]]) if copies.get(r["id"]) else None,
-                        "remote": status.get("remote") or {}, "sync_interval_s": interval})
+                        "remote": status.get("remote") or {}, "sync_interval_s": interval,
+                        "tank": tank_info[r["id"]]})
         return out
+
+    # ------------------------------------------------------------ резервоар на колонката
+    @app.get("/api/admin/tanks")
+    def list_tanks(user: dict = Depends(current_user)):
+        """За таблото: нивото на резервоара на всяка активна колонка (виждат го всички потребители)."""
+        now = db.utcnow()
+        with engine.connect() as c:
+            rows = c.execute(select(db.devices.c.id, db.devices.c.name, db.sites.c.name.label("site"))
+                             .join(db.sites, db.devices.c.site_id == db.sites.c.id)
+                             .where(db.devices.c.active.is_(True)).order_by(db.sites.c.name, db.devices.c.name)).all()
+            return [{"device_id": r.id, "name": r.name, "site": r.site, **tanks.summary(c, r.id, now)} for r in rows]
+
+    @app.post("/api/admin/devices/{device_id}/tank")
+    def tank_operation(device_id: str, body: TankIn, user: dict = Depends(admin_user)):
+        now = db.utcnow()
+        with engine.begin() as c:
+            if not c.execute(select(db.devices.c.id).where(db.devices.c.id == device_id)).first():
+                raise HTTPException(404, "няма такава колонка")
+            try:
+                tanks.add(c, device_id, body.kind, body.liters, body.note, user["username"], now)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            return {**tanks.summary(c, device_id, now), "history": tanks.history(c, device_id)}
 
     @app.get("/api/admin/sync-interval")
     def get_sync_interval(user: dict = Depends(admin_user)):
