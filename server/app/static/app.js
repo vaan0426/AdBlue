@@ -286,16 +286,18 @@ function tankInfo(t, title) {
   const [label, cls] = TANK_STATE[t.state] || TANK_STATE.ok;
   info.append(el("span", { className: "tank-level" }, fmtLiters(t.level_l), " ", el("small", {}, t.capacity_l ? `от ${fmtLiters(t.capacity_l)}` : "обемът не е въведен")),
     el("span", {}, el("span", { className: "tag " + cls }, label)));
+  // за колко ще стигне: само резервоарът (кога да се прелее) и общо със съдовете (до следващата доставка)
+  if (t.avg_daily_l) {
+    const days = (d, text) => el("div", {}, el("b", {}, d == null ? "празен" : d < 1 ? "под 1 ден" : `≈ ${daysText(d)}`), el("span", {}, text));
+    info.append(el("div", { className: "tank-days" }, ...(t.vessels.length
+      ? [days(t.days_left, "стига само резервоарът"), days(t.total_days_left, "стигат общо резервоарът и външните съдове")]
+      : [days(t.days_left, "стига резервоарът")])));
+  }
   const facts = el("div", { className: "tank-facts" });
   const fact = (k, v) => facts.append(el("span", {}, k), el("b", {}, v));
   if (t.capacity_l) fact("Свободно място", fmtLiters(Math.max(0, t.capacity_l - t.level_l)));
   fact(`Налято от ${fmtDT(t.since)}`, fmtLiters(t.dispensed_l));
   if (t.avg_daily_l) fact("Среден разход (14 дни)", `${fmtLiters(t.avg_daily_l)} на ден`);
-  // „Стига за около“ се смята с външните съдове (до следващата доставка); отделно – само резервоарът (кога да се прелее)
-  if (t.vessels.length && t.total_days_left != null) {
-    fact("Стига за около (със съдовете)", daysText(t.total_days_left));
-    fact("Само резервоарът стига за", t.days_left != null ? daysText(t.days_left) : "празен е");
-  } else if (t.days_left != null) fact("Стига за около", daysText(t.days_left));
   if (t.last_refill) fact("Последно доливане", `${fmtLiters(t.last_refill.liters)} · ${fmtDT(t.last_refill.at)}`);
   info.append(facts);
   return info;
